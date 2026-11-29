@@ -135,6 +135,7 @@ label { font-weight: 580; display: grid; gap: .36rem; min-width: 0; }
 .checkbox { display: flex; align-items: flex-start; gap: .6rem; font-weight: 500; }
 .checkbox input { margin-top: .18rem; }
 .form-columns { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: .65rem; }
+.reminder-form { margin-block: .8rem 1rem; }
 .days { display: flex; gap: .6rem; align-items: center; flex-wrap: wrap; }
 .days label { width: auto; display: flex; gap: .25rem; align-items: center; }
 .days legend { margin-bottom: .3rem; }

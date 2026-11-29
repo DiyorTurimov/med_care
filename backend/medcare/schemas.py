@@ -108,6 +108,28 @@ class ScheduleView(View):
     next_due_at: datetime
 
 
+class DailyScheduleInput(Input):
+    name: MedicationName
+    times: Annotated[list[time], Field(min_length=1, max_length=3)]
+    timezone: Annotated[str, StringConstraints(min_length=1, max_length=80)]
+
+    @field_validator("times")
+    @classmethod
+    def distinct_clocks(cls, values: list[time]) -> list[time]:
+        if len(set(values)) != len(values):
+            raise ValueError("Expected distinct times")
+        return [ScheduleInput.valid_clock(value) for value in values]
+
+    @field_validator("timezone")
+    @classmethod
+    def valid_timezone(cls, value: str) -> str:
+        return ScheduleInput.valid_timezone(value)
+
+
+class ReminderView(ScheduleView):
+    medication_name: str
+
+
 class DoseView(View):
     id: UUID
     schedule_id: UUID

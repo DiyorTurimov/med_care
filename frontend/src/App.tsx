@@ -1,5 +1,5 @@
 import {
-  Activity, CalendarDays, ChevronDown, CircleCheck, ClipboardList, FileText, HeartHandshake,
+  Activity, Bell, CalendarDays, ChevronDown, CircleCheck, ClipboardList, FileText, HeartHandshake,
   LayoutGrid, LockKeyhole, LogOut, Menu, Pill, Plus, Settings, ShieldCheck, Sparkles, Users, X,
 } from 'lucide-react'
 import { useEffect, useState, type FormEvent } from 'react'
@@ -9,10 +9,11 @@ import { errorLabel } from './state'
 import { Button, Card, Input, cn } from './ui'
 import { Dashboard, DoseHistory } from './Dashboard'
 import { Medications } from './Medications'
+import { Reminders } from './Reminders'
 import { Assistant, DiaryView, Documents, FamilyView } from './Sections'
 
 const sections = [
-  { id: 'overview', Icon: LayoutGrid }, { id: 'doses', Icon: CalendarDays },
+  { id: 'overview', Icon: LayoutGrid }, { id: 'reminders', Icon: Bell }, { id: 'doses', Icon: CalendarDays },
   { id: 'medications', Icon: Pill }, { id: 'diary', Icon: ClipboardList },
   { id: 'documents', Icon: FileText }, { id: 'family', Icon: Users },
   { id: 'assistant', Icon: Sparkles }, { id: 'settings', Icon: Settings },
@@ -242,7 +243,8 @@ export function App() {
             <div className="actions"><Button onClick={() => setAdding(true)}><Plus size={17} />{t('addProfile')}</Button>
               <Button variant="secondary" onClick={() => setTab('family')}>{t('accept')}</Button></div>
           </Card>}
-          {view && activeTab === 'overview' && <Dashboard {...view} onHistory={() => setTab('doses')} onMedication={() => setTab('medications')} />}
+          {view && activeTab === 'overview' && <Dashboard {...view} onHistory={() => setTab('doses')} onReminders={() => setTab('reminders')} onFamily={() => setTab('family')} />}
+          {view && activeTab === 'reminders' && <Reminders {...view} />}
           {view && activeTab === 'doses' && <DoseHistory {...view} />}
           {view && activeTab === 'medications' && <Medications {...view} />}
           {view && activeTab === 'diary' && <DiaryView {...view} />}

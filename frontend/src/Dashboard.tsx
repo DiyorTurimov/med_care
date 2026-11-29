@@ -1,4 +1,4 @@
-import { Activity, CalendarDays, Check, ChevronRight, Clock3, Download, HeartPulse, Pill } from 'lucide-react'
+import { Activity, Bell, CalendarDays, Check, ChevronRight, Clock3, Download, HeartPulse, Pill, Users } from 'lucide-react'
 import { lazy, Suspense, useState } from 'react'
 import { api, download, json, type Analytics, type Dose } from './api'
 import type { ViewProps } from './App'
@@ -26,7 +26,9 @@ function DoseRows({ items, ...view }: ViewProps & { items?: Dose[] }) {
   </ul>
 }
 
-export function Dashboard({ onHistory, onMedication, ...view }: ViewProps & { onHistory: () => void; onMedication: () => void }) {
+export function Dashboard({ onHistory, onReminders, onFamily, ...view }: ViewProps & {
+  onHistory: () => void; onReminders: () => void; onFamily: () => void
+}) {
   const { t, patient, revision } = view
   const analytics = useResource<Analytics>(`/patients/${patient.id}/analytics`, revision)
   const activity = useResource<Dose[]>(`/patients/${patient.id}/doses?limit=4`, revision)
@@ -36,7 +38,11 @@ export function Dashboard({ onHistory, onMedication, ...view }: ViewProps & { on
   return <>
     <section className="dashboard-hero">
       <div><p className="eyebrow"><Activity size={17} /> {t('workspace')}</p><h2>{t('welcome')}</h2>
-        <p>{t('description')}</p><Button variant="secondary" onClick={onMedication}><Pill size={17} /> {t('medications')}</Button></div>
+        <p>{t('description')}</p><div className="actions">
+          <Button variant="secondary" onClick={onReminders}><Bell size={17} />{t('reminders')}</Button>
+          <Button variant="secondary" onClick={onHistory}><CalendarDays size={17} />{t('doses')}</Button>
+          <Button variant="secondary" onClick={onFamily}><Users size={17} />{t('family')}</Button>
+        </div></div>
       <div className="dashboard-emblem" aria-hidden><HeartPulse size={112} strokeWidth={1.05} /></div>
     </section>
     <div className="section-heading"><h2>{t('last30')}</h2></div>

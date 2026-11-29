@@ -88,6 +88,7 @@ export function FamilyView({ patient, revision, t, run, onAccepted }: {
   patient?: Patient; revision: number; t: Translate; run: Run; onAccepted: () => Promise<void>
 }) {
   const [code, setCode] = useState<string>()
+  const [copied, setCopied] = useState(false)
   const path = patient?.can_manage ? `/patients/${patient.id}/family` : null
   const members = useResource<Family[]>(path, revision)
   return <div className="section-grid">
@@ -98,7 +99,7 @@ export function FamilyView({ patient, revision, t, run, onAccepted }: {
         await onAccepted(); form.reset()
       })
     }}>
-      <label>{t('loginCode')}<Input name="code" minLength={43} maxLength={43} required /></label>
+      <label>{t('inviteCode')}<Input name="code" minLength={43} maxLength={43} required /></label>
       <label>{t('profileName')}<Input name="name" maxLength={100} /></label>
       <Button type="submit">{t('accept')}</Button>
     </form></Card>
@@ -106,19 +107,29 @@ export function FamilyView({ patient, revision, t, run, onAccepted }: {
       const { form, data } = onForm(event)
       void run(async () => {
         const result = await api<{ code: string }>(`/patients/${patient!.id}/invites`, json('POST', { notify: data.has('notify') }))
-        form.reset(); setCode(result.code)
+        form.reset(); setCode(result.code); setCopied(false)
       })
     }}>
       <label className="checkbox"><input name="consent" type="checkbox" required />{t('inviteConsent')}</label>
-      <label className="checkbox"><input name="notify" type="checkbox" />{t('inviteNotify')}</label>
+      <label className="checkbox"><input name="notify" type="checkbox" defaultChecked />{t('inviteNotify')}</label>
       <Button type="submit">{t('invite')}</Button>
-    </form>{code && <div className="notice"><p>{t('inviteReady')}</p><code>{code}</code></div>}</Card>}
+    </form>{code && <div className="notice stack-form">
+      <p>{t('inviteReady')}</p>
+      <Input aria-label={t('inviteCode')} value={code} readOnly onFocus={(event) => event.target.select()} />
+      {navigator.clipboard?.writeText && <Button variant="secondary" onClick={() => {
+        void navigator.clipboard.writeText(code).then(() => setCopied(true)).catch(() => {
+          // The read-only field is selectable when the Telegram WebView blocks clipboard access.
+        })
+      }}>{t('copyCode')}</Button>}
+      {copied && <p role="status">{t('codeCopied')}</p>}
+    </div>}</Card>}
     {path && <Card className="section-wide"><h2>{t('family')}</h2>
       {members.error ? <p className="error" role="alert">{t(members.error)}</p> :
         !members.data?.length ? <Empty loading={!members.data} message={t(members.data ? 'emptyFamily' : 'loading')} /> :
         <ul className="record-list">{members.data.map((member) => <li key={member.user_id}>
           <div className="record-leading"><div className="icon-tile"><UserRound size={19} /></div><div>
-            <strong>{t('member')}</strong><small>{member.display_name || member.user_id.slice(0, 8)}</small></div></div>
+            <strong>{member.display_name || member.user_id.slice(0, 8)}</strong>
+            <small>{t(member.notify ? 'receivesReminders' : 'accessOnly')}</small></div></div>
           <Button variant="secondary" onClick={() => void run(async () => { await api(`${path}/${member.user_id}`, json('DELETE')) })}>{t('revoke')}</Button>
         </li>)}</ul>}
     </Card>}

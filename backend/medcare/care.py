@@ -23,6 +23,7 @@ from medcare.models import (
 )
 from medcare.schemas import (
     AcceptInput,
+    DailyScheduleInput,
     DiaryInput,
     DiaryView,
     DoseHistoryView,
@@ -36,6 +37,7 @@ from medcare.schemas import (
     Preferences,
     PrescriptionInput,
     PrescriptionView,
+    ReminderView,
     ScheduleInput,
     ScheduleView,
     StockInput,
@@ -344,6 +346,102 @@ async def new_schedule(
     await db.flush()
     audit(db, user.id, row.id, "schedule.created")
     return ScheduleView.model_validate(row)
+
+
+async def add_daily_schedule(
+    db: Database,
+    user: CurrentUser,
+    patient_id: UUID,
+    medication: MedicationInput,
+    slots: list[ScheduleInput],
+) -> list[ScheduleView]:
+    # Serialize daily schedule submissions for a profile so repeated requests reuse the medication.
+    required(
+        await db.scalar(
+            select(Patient.id)
+            .where(Patient.id == patient_id, Patient.owner_id == user.id)
+            .with_for_update()
+        )
+    )
+    matches = list(
+        await db.scalars(
+            select(Medication.id)
+            .where(Medication.patient_id == patient_id, Medication.name == medication.name)
+            .limit(2)
+        )
+    )
+    if len(matches) > 1:
+        raise HTTPException(409, "Multiple medications with that name")
+    medication_id = (
+        matches[0] if matches else (await new_medication(patient_id, medication, user, db)).id
+    )
+    prescription_id = await db.scalar(
+        select(Prescription.id)
+        .where(Prescription.medication_id == medication_id)
+        .order_by(Prescription.id)
+        .limit(1)
+    )
+    if prescription_id is None:
+        prescription_id = (
+            await new_prescription(
+                medication_id, PrescriptionInput(directions="Расписание MedCare"), user, db
+            )
+        ).id
+    duplicate = await db.scalar(
+        select(Schedule.id)
+        .join(Prescription)
+        .where(
+            Prescription.medication_id == medication_id,
+            Schedule.active,
+            Schedule.timezone == slots[0].timezone,
+            Schedule.local_time.in_([slot.local_time for slot in slots]),
+        )
+        .limit(1)
+    )
+    if duplicate is not None:
+        raise HTTPException(409, "One or more times already scheduled")
+    return [await new_schedule(prescription_id, slot, user, db) for slot in slots]
+
+
+@care.post("/patients/{patient_id}/reminders", status_code=201)
+async def add_reminders(
+    patient_id: UUID, data: DailyScheduleInput, user: CurrentUser, db: Database
+) -> list[ScheduleView]:
+    slots = [
+        ScheduleInput(local_time=clock, timezone=data.timezone, days=list(range(7)), repeat=False)
+        for clock in data.times
+    ]
+    return await add_daily_schedule(db, user, patient_id, MedicationInput(name=data.name), slots)
+
+
+@care.get("/patients/{patient_id}/reminders")
+async def reminders(
+    patient_id: UUID,
+    user: CurrentUser,
+    db: Database,
+    limit: PageSize = 30,
+    after: UUID | None = None,
+) -> list[ReminderView]:
+    await visible_patient(db, patient_id, user)
+    profile_schedules = (
+        select(Schedule, Medication.name)
+        .select_from(Schedule)
+        .join(Prescription, Prescription.id == Schedule.prescription_id)
+        .join(Medication, Medication.id == Prescription.medication_id)
+        .join(Patient, Patient.id == Medication.patient_id)
+        .where(Patient.id == patient_id, patient_access(user.id))
+    )
+    order = (Medication.name, Schedule.local_time, Schedule.id)
+    query = profile_schedules.where(Schedule.active).order_by(*order).limit(limit)
+    if after is not None:
+        anchor, name = required(
+            (await db.execute(profile_schedules.where(Schedule.id == after))).one_or_none()
+        )
+        query = query.where(tuple_(*order) > (name, anchor.local_time, after))
+    return [
+        ReminderView(medication_name=name, **ScheduleView.model_validate(schedule).model_dump())
+        for schedule, name in await db.execute(query)
+    ]
 
 
 @care.get("/prescriptions/{prescription_id}/schedules")

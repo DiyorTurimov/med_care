@@ -1,0 +1,12 @@
+[Unit]
+Description=Check for a tested MedCare update from GitHub
+Wants=network-online.target
+After=network-online.target
+
+[Service]
+Type=oneshot
+ExecStart=/usr/bin/python3 /usr/local/libexec/medcare-auto-update.py DiyorTurimov/med_care
+StateDirectory=medcare-update
+StateDirectoryMode=0700
+UMask=0077
+TimeoutStartSec=20min

@@ -11,6 +11,11 @@ fi
 root=/opt/medcare
 unit=medcare.service
 port=8081
+automatic_commit=${MEDCARE_AUTOMATIC_COMMIT:-}
+if [[ -n "$automatic_commit" && ! "$automatic_commit" =~ ^[a-f0-9]{40}$ ]]; then
+    printf 'Invalid commit for automatic MedCare installation\n' >&2
+    exit 2
+fi
 [[ -d "$root/releases" && -s /etc/medcare/medcare.env ]]
 runtime_python=''
 for candidate in /opt/medcare/python/bin/python3.11 python3.11 python3.12 python3.13 python3.14 python3; do
@@ -75,21 +80,25 @@ switch_to() {
 
 rollback() {
     local status=$?
+    local restored=false
     trap - EXIT
     if ((status != 0)); then
         if [[ $activated == true ]]; then
             if [[ -n "$previous" ]]; then
                 if switch_to "$previous" && systemctl restart "$unit" && health; then
+                    restored=true
                     printf 'Rolled back MedCare release\n' >&2
                 else
                     printf 'MedCare rollback requires operator attention\n' >&2
                 fi
             else
-                systemctl stop "$unit" || true
-                rm -f -- "$root/current"
+                if systemctl stop "$unit"; then
+                    rm -f -- "$root/current"
+                    restored=true
+                fi
             fi
         fi
-        if [[ $provisioned == false ]]; then
+        if [[ $provisioned == false || ( -n "$automatic_commit" && $restored == true ) ]]; then
             rm -rf -- "$release"
         fi
     fi
@@ -97,6 +106,10 @@ rollback() {
     exit "$status"
 }
 trap rollback EXIT
+
+if [[ -n "$automatic_commit" ]]; then
+    printf '%s\n' "$automatic_commit" > "$release/.medcare-auto-commit"
+fi
 
 python3 -c '
 import pathlib
@@ -160,3 +173,14 @@ health
 systemctl is-active --quiet prokat.service
 [[ "$(systemctl show prokat.service -p MainPID -p ActiveEnterTimestampMonotonic -p NRestarts)" == "$prokat_before" ]]
 printf 'MedCare release %s is ready\n' "${release##*/}"
+
+if [[ -n "$automatic_commit" ]]; then
+    for marker in "$root"/releases/*/.medcare-auto-commit; do
+        old_release=${marker%/*}
+        if [[ -f "$marker" && ! -L "$marker" && ! -L "$old_release" &&
+            "$old_release" != "$release" && "$old_release" != "$previous" ]]; then
+            rm -rf -- "$old_release" ||
+                printf 'Unable to remove old automatic MedCare release %s\n' "${old_release##*/}" >&2
+        fi
+    done
+fi

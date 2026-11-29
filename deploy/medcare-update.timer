@@ -1,0 +1,11 @@
+[Unit]
+Description=Check for MedCare updates every three minutes
+
+[Timer]
+OnActiveSec=20s
+OnUnitInactiveSec=3min
+AccuracySec=5s
+Unit=medcare-update.service
+
+[Install]
+WantedBy=timers.target

@@ -166,6 +166,134 @@ async def test_family_access_confirmation_and_browser_sessions(database):
         assert report.text.strip().endswith(",1,1,0")
 
 
+async def test_telegram_menu_daily_schedules_and_multiple_recipients(database):
+    from aiogram import Bot
+    from aiogram.client.session.base import BaseSession
+    from aiogram.methods import AnswerCallbackQuery, SendMessage
+    from aiogram.types import Update
+
+    from medcare.telegram import build_dispatcher, delivery_message
+
+    _, sessions = database
+    sent = []
+
+    class ChatTransport(BaseSession):
+        async def make_request(self, bot, method, timeout=None):
+            if isinstance(method, SendMessage):
+                sent.append(method)
+            else:
+                assert isinstance(method, AnswerCallbackQuery)
+            return True
+
+        async def close(self):
+            pass
+
+        async def stream_content(self, *args, **kwargs):
+            raise AssertionError("Unexpected download")
+            yield b""
+
+    dispatcher = build_dispatcher(sessions, ORIGIN)
+    async with Bot(BOT_TOKEN, session=ChatTransport()) as bot:
+        update_id = 0
+
+        async def chat(text, *, account=5101, callback=False):
+            nonlocal update_id
+            update_id += 1
+            sender = {"id": account, "is_bot": False, "first_name": "Fixture"}
+            message = {
+                "message_id": update_id,
+                "date": int(datetime.now(UTC).timestamp()),
+                "chat": {"id": account, "type": "private"},
+                "from": sender,
+                "text": text,
+            }
+            payload = {"message": message}
+            if callback:
+                payload = {
+                    "callback_query": {
+                        "id": str(update_id),
+                        "from": sender,
+                        "message": message,
+                        "data": text,
+                        "chat_instance": str(account),
+                    }
+                }
+            before = len(sent)
+            await dispatcher.feed_update(
+                bot, Update.model_validate({"update_id": update_id, **payload})
+            )
+            assert len(sent) == before + 1
+            return sent[-1]
+
+        def action(result, label):
+            return next(
+                button.callback_data
+                for row in result.reply_markup.inline_keyboard
+                for button in row
+                if button.text == label
+            )
+
+        menu = await chat("/start")
+        reminders = action(menu, "Напоминания")
+        history = action(menu, "История приёмов")
+        await chat(action(menu, "Создать профиль"), callback=True)
+        await chat("Тестовый профиль")
+
+        schedule_menu = await chat(action(menu, "Добавить расписание"), callback=True)
+        schedule_profile = action(schedule_menu, "Тестовый профиль")
+        for name, times in [
+            ("Первое", "08:00"),
+            ("Второе", "09:00 21:00"),
+            ("Третье", "07:00 14:00 20:00"),
+        ]:
+            await chat(schedule_profile, callback=True)
+            await chat(f"{name} | {times}")
+
+        picker = await chat(reminders, callback=True)
+        listing = await chat(action(picker, "Тестовый профиль"), callback=True)
+        assert all(
+            clock in listing.text
+            for clock in ("08:00", "09:00", "21:00", "07:00", "14:00", "20:00")
+        )
+        assert listing.protect_content
+
+        family_picker = await chat(action(menu, "Близкие"), callback=True)
+        family = await chat(action(family_picker, "Тестовый профиль"), callback=True)
+        for account in (5102, 5103):
+            invite = await chat(action(family, "Создать приглашение"), callback=True)
+            assert not invite.protect_content
+            assert (
+                "Подключён профиль"
+                in (await chat(invite.text.splitlines()[-1], account=account)).text
+            )
+
+        now = datetime.now(UTC)
+        async with sessions.begin() as db:
+            schedules = (await db.scalars(select(Schedule).order_by(Schedule.local_time))).all()
+            assert len(schedules) == 6
+            schedules[0].next_due_at = now
+            await db.flush()
+            assert await materialize(db, now) == 1
+
+        deliveries = []
+        for _ in range(3):
+            async with sessions.begin() as db:
+                deliveries.append(await claim(db, now))
+        assert {item.chat_id for item in deliveries} == {5101, 5102, 5103}
+        assert {item.available_at for item in deliveries} == {now}
+        relative = next(item for item in deliveries if item.chat_id == 5102)
+        body, markup = delivery_message(relative, ORIGIN)
+        assert relative.medication is None and "Тестовый профиль" not in body
+        who = markup.inline_keyboard[0][0].callback_data
+        assert "Тестовый профиль" in (await chat(who, account=5102, callback=True)).text
+        assert "недоступна" in (await chat(who, account=5104, callback=True)).text
+
+        history_picker = await chat(history, callback=True)
+        result = await chat(action(history_picker, "Тестовый профиль"), callback=True)
+        assert "Третье" in result.text and "без подтверждения" in result.text
+        assert action(result, "Подтвердить №1").startswith("take:")
+
+
 async def test_scheduler_batch_restart_and_rate_limit(database):
     settings, sessions = database
     app = create_app(settings)

@@ -30,7 +30,6 @@ from medcare.time_rules import next_occurrence
 LOG = logging.getLogger("medcare.scheduler")
 VALID_FOR = timedelta(hours=2)
 REPEAT_AFTER = timedelta(minutes=30)
-FAMILY_AFTER = timedelta(minutes=60)
 CLAIM_TIMEOUT = timedelta(minutes=2)
 MAX_ATTEMPTS = 5
 
@@ -119,7 +118,7 @@ async def materialize(db: AsyncSession, now: datetime) -> int:
                 **base,
                 recipient_id=member,
                 kind="family",
-                available_at=max(scheduled_at + FAMILY_AFTER, now + FAMILY_AFTER),
+                available_at=scheduled_at,
             )
             for member in family
         )
@@ -187,7 +186,7 @@ async def claim(db: AsyncSession, now: datetime) -> Delivery | None:
             .join(Medication, Medication.id == Prescription.medication_id)
             .join(User, User.id == Outbox.recipient_id)
             .where(Outbox.status == "pending", Outbox.available_at <= now, Outbox.expires_at > now)
-            .order_by(Outbox.available_at)
+            .order_by(Outbox.available_at, Outbox.kind, Outbox.id)
             .limit(1)
             .with_for_update(of=Outbox, skip_locked=True)
         )

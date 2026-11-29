@@ -30,6 +30,7 @@ from medcare.access import confirm_dose, get_or_register_user
 from medcare.models import BrowserProof, User
 from medcare.scheduler import VALID_FOR, Delivery, DeliveryResult, scheduler_loop
 from medcare.security import digest, opaque_token
+from medcare.telegram_care import build_care_router, button
 
 LOG = logging.getLogger("medcare.telegram")
 LOCK_ID = 64460265013653781
@@ -38,37 +39,37 @@ STRINGS = {
     "ru": {
         "initial": "У вас запланированное напоминание. Проверьте расписание MedCare.",
         "repeat": "Запись о приёме пока не подтверждена. Проверьте расписание MedCare.",
-        "family": "В общем профиле есть запись без подтверждения. Проверьте статус в MedCare.",
+        "family": "В общем профиле наступило время приёма. Напомните близкому.",
+        "who": "Кому напомнить",
         "details": "Запись из вашего расписания",
         "confirm": "Подтвердить приём",
         "confirmed": "Приём подтверждён.",
         "unavailable": "Запись недоступна.",
         "open": "Открыть MedCare",
-        "help": "Откройте MedCare для расписания и истории. /signin выдаёт код входа через браузер.",
         "browser": "Одноразовый код входа в MedCare. Действует 5 минут. Никому не передавайте.",
     },
     "uz-Latn": {
         "initial": "Rejalashtirilgan eslatma bor. MedCare jadvalini tekshiring.",
         "repeat": "Qabul yozuvi hali tasdiqlanmagan. MedCare jadvalini tekshiring.",
-        "family": "Umumiy profilda tasdiqlanmagan yozuv bor. MedCare xizmatida holatni tekshiring.",
+        "family": "Umumiy profilda dori qabul qilish vaqti keldi. Yaqiningizga eslating.",
+        "who": "Kimga eslatish",
         "details": "Jadvalingizdagi yozuv",
         "confirm": "Qabulni tasdiqlash",
         "confirmed": "Qabul tasdiqlandi.",
         "unavailable": "Yozuv mavjud emas.",
         "open": "MedCare’ni ochish",
-        "help": "Jadval va tarix uchun MedCare’ni oching. /signin brauzerga kirish kodini beradi.",
         "browser": "MedCare uchun bir martalik kirish kodi. 5 daqiqa amal qiladi. Ulashmang.",
     },
     "uz-Cyrl": {
         "initial": "Режалаштирилган эслатма бор. MedCare жадвалини текширинг.",
         "repeat": "Қабул ёзуви ҳали тасдиқланмаган. MedCare жадвалини текширинг.",
-        "family": "Умумий профилда тасдиқланмаган ёзув бор. MedCare хизматида ҳолатни текширинг.",
+        "family": "Умумий профилда дори қабул қилиш вақти келди. Яқинингизга эслатинг.",
+        "who": "Кимга эслатиш",
         "details": "Жадвалингиздаги ёзув",
         "confirm": "Қабулни тасдиқлаш",
         "confirmed": "Қабул тасдиқланди.",
         "unavailable": "Ёзув мавжуд эмас.",
         "open": "MedCare’ни очиш",
-        "help": "Жадвал ва тарих учун MedCare’ни очинг. /signin браузерга кириш кодини беради.",
         "browser": "MedCare учун бир марталик кириш коди. 5 дақиқа амал қилади. Улашманг.",
     },
 }
@@ -88,7 +89,9 @@ def delivery_message(delivery: Delivery, web_origin: str) -> tuple[str, InlineKe
     if delivery.medication:
         message += f"\n\n{labels['details']}\n{delivery.medication}"
     buttons = [[open_button(labels, web_origin)]]
-    if delivery.kind != "family":
+    if delivery.kind == "family":
+        buttons.insert(0, [button(labels["who"], "who", delivery.event_id)])
+    else:
         buttons.insert(
             0,
             [
@@ -127,18 +130,7 @@ async def send_delivery(bot: Bot, delivery: Delivery, web_origin: str) -> Delive
 def build_dispatcher(sessions: async_sessionmaker, web_origin: str) -> Dispatcher:
     router = Router()
     router.message.filter(F.chat.type == "private")
-
-    @router.message(Command("start", "help"))
-    async def start(message: Message) -> None:
-        if message.from_user is None:
-            return
-        async with sessions.begin() as db:
-            user = await get_or_register_user(db, message.from_user.id)
-        labels = strings(user.locale)
-        await message.answer(
-            labels["help"],
-            reply_markup=InlineKeyboardMarkup(inline_keyboard=[[open_button(labels, web_origin)]]),
-        )
+    router.callback_query.filter(F.message.chat.type == "private")
 
     @router.message(Command("signin"))
     async def browser_code(message: Message) -> None:
@@ -178,6 +170,9 @@ def build_dispatcher(sessions: async_sessionmaker, web_origin: str) -> Dispatche
         return True
 
     dispatcher = Dispatcher()
+    router.include_router(
+        build_care_router(sessions, lambda locale: open_button(strings(locale), web_origin))
+    )
     dispatcher.include_router(router)
     return dispatcher
 

@@ -9,17 +9,16 @@ from aiogram.fsm.context import FSMContext
 from aiogram.types import CallbackQuery, InlineKeyboardButton, InlineKeyboardMarkup, Message
 from fastapi import HTTPException
 from pydantic import ValidationError
-from sqlalchemy import select, tuple_
+from sqlalchemy import select
 
 from medcare import care
 from medcare.access import get_or_register_user, patient_access
-from medcare.models import DoseEvent, FamilyGrant, Medication, Patient, Prescription, Schedule
+from medcare.models import DoseEvent, FamilyGrant, Patient
 from medcare.schemas import (
     AcceptInput,
     InviteInput,
     MedicationInput,
     PatientInput,
-    PrescriptionInput,
     ScheduleInput,
 )
 
@@ -73,87 +72,25 @@ def schedule_input(raw):
     return medication, slots
 
 
-async def add_daily_schedule(db, user, patient_id, medication, slots):
-    # Serialize chat submissions for a profile so repeated requests reuse the medication.
-    care.required(
-        await db.scalar(
-            select(Patient.id)
-            .where(Patient.id == patient_id, Patient.owner_id == user.id)
-            .with_for_update()
-        )
-    )
-    matches = list(
-        await db.scalars(
-            select(Medication.id)
-            .where(Medication.patient_id == patient_id, Medication.name == medication.name)
-            .limit(2)
-        )
-    )
-    if len(matches) > 1:
-        raise HTTPException(409, "Multiple medications with that name")
-    medication_id = (
-        matches[0] if matches else (await care.new_medication(patient_id, medication, user, db)).id
-    )
-    prescription_id = await db.scalar(
-        select(Prescription.id)
-        .where(Prescription.medication_id == medication_id)
-        .order_by(Prescription.id)
-        .limit(1)
-    )
-    if prescription_id is None:
-        prescription_id = (
-            await care.new_prescription(
-                medication_id, PrescriptionInput(directions="Напоминание из Telegram"), user, db
-            )
-        ).id
-    duplicate = await db.scalar(
-        select(Schedule.id)
-        .join(Prescription)
-        .where(
-            Prescription.medication_id == medication_id,
-            Schedule.active,
-            Schedule.timezone == slots[0].timezone,
-            Schedule.local_time.in_([slot.local_time for slot in slots]),
-        )
-        .limit(1)
-    )
-    if duplicate is not None:
-        raise HTTPException(409, "One or more times already scheduled")
-    for slot in slots:
-        await care.new_schedule(prescription_id, slot, user, db)
-
-
 async def reminder_page(db, user, patient_id, cursor):
     patient = await care.visible_patient(db, patient_id, user)
-    profile_schedules = (
-        select(Schedule, Medication.name)
-        .select_from(Schedule)
-        .join(Prescription, Prescription.id == Schedule.prescription_id)
-        .join(Medication, Medication.id == Prescription.medication_id)
-        .where(Medication.patient_id == patient_id)
-    )
-    order = (Medication.name, Schedule.local_time, Schedule.id)
-    query = profile_schedules.where(Schedule.active).order_by(*order).limit(11)
-    if cursor:
-        anchor, name = care.required(
-            (await db.execute(profile_schedules.where(Schedule.id == cursor))).one_or_none()
-        )
-        query = query.where(tuple_(*order) > (name, anchor.local_time, cursor))
-    entries = (await db.execute(query)).all()
+    entries = await care.reminders(patient_id, user, db, limit=11, after=cursor)
     lines = []
     rows = []
-    for index, (schedule, name) in enumerate(entries[:10], 1):
+    for index, schedule in enumerate(entries[:10], 1):
         days = ", ".join(
             day
             for bit, day in enumerate(("пн", "вт", "ср", "чт", "пт", "сб", "вс"))
             if schedule.days & (1 << bit)
         )
         clock = f"{schedule.local_time:%H:%M}"
-        lines.append(f"{index}. {name} · {clock} ({schedule.timezone}) · {days}")
+        lines.append(
+            f"{index}. {schedule.medication_name} · {clock} ({schedule.timezone}) · {days}"
+        )
         if patient.owner_id == user.id:
             rows.append([button(f"Отключить №{index} ({clock})", "stop", schedule.id)])
     if len(entries) > 10:
-        rows.append([page_button("Далее", "reminders", patient_id, entries[9][0].id)])
+        rows.append([page_button("Далее", "reminders", patient_id, entries[9].id)])
     return "\n".join(
         [f"Напоминания · {patient.name}", *(lines or ["Активных напоминаний нет."])]
     ), rows
@@ -347,7 +284,7 @@ def build_care_router(sessions, open_web):
                 else:
                     medication, slots = schedule_input(message.text)
                     patient_id = UUID((await state.get_data())["patient_id"])
-                    await add_daily_schedule(db, user, patient_id, medication, slots)
+                    await care.add_daily_schedule(db, user, patient_id, medication, slots)
                     times = ", ".join(f"{slot.local_time:%H:%M}" for slot in slots)
                     body = f"{medication.name} · ежедневно в {times} ({slots[0].timezone})."
         except (ValueError, ValidationError):

@@ -1,5 +1,5 @@
 // @vitest-environment jsdom
-import { act, cleanup, fireEvent, render, screen } from '@testing-library/react'
+import { act, cleanup, fireEvent, render, screen, within } from '@testing-library/react'
 import { afterEach, describe, expect, it, vi } from 'vitest'
 import { App } from './App'
 
@@ -17,6 +17,60 @@ afterEach(() => {
 })
 
 describe('MedCare web', () => {
+  it('opens reminders and history from the overview and creates separate Telegram invitations', async () => {
+    const posted: { path: string; body: unknown }[] = []
+    const reminders: unknown[] = []
+    let inviteCount = 0
+    vi.stubGlobal('fetch', vi.fn(async (path: string, init?: RequestInit) => {
+      if (path === '/api/me') return json(200, preferences)
+      if (path.startsWith('/api/patients?')) return json(200, [patient])
+      if (path.endsWith('/analytics')) return json(200, { recorded: 0, confirmed: 0, unconfirmed: 0 })
+      if (init?.method === 'POST') {
+        const body = JSON.parse(String(init.body))
+        posted.push({ path, body })
+        if (path.endsWith('/reminders')) {
+          reminders.push(...body.times.map((clock: string) => ({
+            id: clock, medication_name: body.name, local_time: clock, days: 127, timezone: body.timezone,
+          })))
+          return json(201, reminders)
+        }
+        if (path.endsWith('/invites')) return json(201, { code: String(++inviteCount).repeat(43) })
+      }
+      if (path.includes('/reminders?')) return json(200, reminders)
+      if (path.endsWith('/family')) return json(200, [
+        { user_id: 'relative-1', display_name: 'Анна', notify: true },
+        { user_id: 'relative-2', display_name: 'Иван', notify: true },
+      ])
+      return json(200, [])
+    }))
+    render(<App />)
+    await screen.findByRole('heading', { name: 'Обзор' })
+    const main = within(screen.getByRole('main'))
+    fireEvent.click(await main.findByRole('button', { name: 'Напоминания' }))
+    fireEvent.click(await main.findByRole('button', { name: 'Добавить расписание' }))
+    fireEvent.change(main.getByLabelText('Название лекарства'), { target: { value: 'Тестовое лекарство' } })
+    fireEvent.change(main.getByLabelText('Приёмов в день'), { target: { value: '3' } })
+    const times = ['08:00', '14:00', '20:00']
+    main.getAllByLabelText(/^Местное время [1-3]$/).forEach((input, index) => {
+      fireEvent.change(input, { target: { value: times[index] } })
+    })
+    fireEvent.click(main.getByRole('button', { name: 'Сохранить' }))
+    expect(await main.findByText('Тестовое лекарство · 20:00')).toBeTruthy()
+    expect(posted[0]?.body).toMatchObject({ name: 'Тестовое лекарство', times })
+
+    const nav = within(screen.getByRole('navigation'))
+    fireEvent.click(nav.getByRole('button', { name: 'История приёмов' }))
+    expect(main.getByRole('heading', { name: 'История приёмов', level: 1 })).toBeTruthy()
+    fireEvent.click(nav.getByRole('button', { name: 'Семейный доступ' }))
+    expect(await main.findAllByText('Получает уведомления в Telegram')).toHaveLength(2)
+    for (const code of ['1', '2']) {
+      fireEvent.click(main.getByRole('checkbox', { name: /Я подтверждаю согласие/ }))
+      fireEvent.click(main.getByRole('button', { name: 'Создать приглашение' }))
+      expect(await main.findByDisplayValue(code.repeat(43))).toBeTruthy()
+    }
+    expect(posted.slice(1).map(({ body }) => body)).toEqual([{ notify: true }, { notify: true }])
+  })
+
   it('uses a one-time browser code and navigates to authenticated care', async () => {
     let authenticated = false
     const fetch = vi.fn(async (url: string, init?: RequestInit) => {

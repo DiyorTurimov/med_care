@@ -294,6 +294,39 @@ async def test_telegram_menu_daily_schedules_and_multiple_recipients(database):
         assert action(result, "Подтвердить №1").startswith("take:")
 
 
+async def test_mini_app_reminders_are_atomic_and_shared_with_family(database):
+    settings, _ = database
+    app = create_app(settings)
+    async with app.router.lifespan_context(app), client(app) as owner, client(app) as member:
+        await signin(owner, 5201)
+        await signin(member, 5202)
+        patient = await request_json(owner, "POST", "/patients", 201, json={"name": "Mini App"})
+        path = f"/patients/{patient['id']}/reminders"
+        payload = {
+            "name": "Medication",
+            "times": ["08:00", "14:00", "20:00"],
+            "timezone": "Asia/Tashkent",
+        }
+        await request_json(member, "GET", path, 404)
+        saved = await request_json(owner, "POST", path, 201, json=payload)
+        assert len(saved) == 3
+        conflict = {**payload, "times": ["07:00", "08:00"]}
+        await request_json(owner, "POST", path, 409, json=conflict)
+        duplicate = {**payload, "times": ["08:00", "08:00"]}
+        await request_json(owner, "POST", path, 422, json=duplicate)
+        invite = await request_json(
+            owner, "POST", f"/patients/{patient['id']}/invites", 201, json={"notify": True}
+        )
+        await request_json(member, "POST", "/family/accept", 200, json=invite)
+        await request_json(member, "POST", path, 404, json=payload)
+        entries = await request_json(member, "GET", path, 200)
+        assert [entry["local_time"][:5] for entry in entries] == payload["times"]
+        assert {entry["medication_name"] for entry in entries} == {payload["name"]}
+        await request_json(owner, "DELETE", f"/schedules/{saved[1]['id']}", 204)
+        remaining = await request_json(member, "GET", f"{path}?after={saved[1]['id']}", 200)
+        assert [entry["id"] for entry in remaining] == [saved[2]["id"]]
+
+
 async def test_scheduler_batch_restart_and_rate_limit(database):
     settings, sessions = database
     app = create_app(settings)

@@ -1,0 +1,31 @@
+[Unit]
+Description=MedCare Family
+After=network-online.target postgresql.service
+Wants=network-online.target
+
+[Service]
+Type=simple
+User=medcare
+Group=medcare
+WorkingDirectory=/opt/medcare/current/backend
+EnvironmentFile=/etc/medcare/medcare.env
+Environment=PYTHONDONTWRITEBYTECODE=1
+ExecStart=/opt/medcare/current/venv/bin/uvicorn medcare.main:create_app --factory --host 127.0.0.1 --port 8081 --workers 1 --no-access-log --forwarded-allow-ips=127.0.0.1
+Restart=on-failure
+RestartSec=5
+TimeoutStopSec=25
+UMask=0077
+NoNewPrivileges=yes
+PrivateTmp=yes
+PrivateDevices=yes
+ProtectSystem=strict
+ProtectHome=yes
+ProtectKernelTunables=yes
+ProtectKernelModules=yes
+ProtectControlGroups=yes
+RestrictSUIDSGID=yes
+StateDirectory=medcare
+StateDirectoryMode=0700
+
+[Install]
+WantedBy=multi-user.target

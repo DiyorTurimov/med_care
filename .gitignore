@@ -1,0 +1,13 @@
+__pycache__/
+.pytest_cache/
+.ruff_cache/
+*.egg-info/
+build/
+dist/
+.venv/
+node_modules/
+*.tsbuildinfo
+.env
+.env.*
+!.env.example
+medcare-release.tar.gz

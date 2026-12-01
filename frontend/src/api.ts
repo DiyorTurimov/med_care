@@ -35,13 +35,18 @@ export async function download(path: string, filename: string) {
 }
 
 export type Locale = 'ru' | 'uz-Latn' | 'uz-Cyrl'
-export type Preferences = { locale: Locale; private_notices: boolean; senior_mode: boolean }
-export type Patient = { id: string; name: string; can_manage: boolean }
+export type Preferences = { locale: Locale; private_notices: boolean; senior_mode: boolean; timezone?: string; theme?: 'system' | 'light' | 'dark' }
+export type Patient = { id: string; name: string; can_manage: boolean; avatar?: string; role?: string; has_photo?: boolean; sharing_allowed?: boolean }
 export type Medication = { id: string; name: string; stock: number | null }
 export type Prescription = { id: string; medication_id: string; directions: string }
 export type Schedule = { id: string; local_time: string; timezone: string; days: number; repeat: boolean; active: boolean; next_due_at: string }
-export type Dose = { id: string; due_at: string; taken_at: string | null; medication_name: string }
+export type Dose = { id: string; due_at: string; taken_at: string | null; medication_name: string; status?: DoseStatus; actual_at?: string; confirmed_name?: string; comment?: string }
+export type DoseStatus = 'SCHEDULED' | 'PENDING' | 'TAKEN' | 'NEEDS_REVIEW' | 'MISSED' | 'CANCELLED'
 export type Diary = { id: string; note: string; created_at: string }
-export type Family = { user_id: string; notify: boolean; display_name?: string }
-export type Analytics = { recorded: number; confirmed: number; unconfirmed: number }
+export type MemberRole = 'ADMIN' | 'PATIENT' | 'MEMBER' | 'HELPER'
+export type Window = { start: string; end: string }
+export type Rules = { mode: 'ALWAYS' | 'SCHEDULED' | 'DISABLED'; timezone: string; week: Record<string, Window[]>; overrides: Record<string, Window[]>; pause_until?: string | null; vacation_start?: string | null; vacation_end?: string | null }
+export type Family = { user_id: string; notify: boolean; display_name?: string; telegram_connected?: boolean; role?: MemberRole | 'OWNER'; rules?: Partial<Rules> }
+export type Course = { id: string; name: string; dosage?: string; unit?: string; food?: string; comment?: string; active: boolean; archived_at?: string; has_photo?: boolean; slots: (Schedule & { starts_on?: string; ends_on?: string; repeat_minutes?: number; repeat_count?: number })[] }
+export type Analytics = { recorded: number; confirmed: number; unconfirmed: number; missed?: number; cancelled?: number }
 export type DocumentRecord = { id: string; name: string; size: number; created_at: string }

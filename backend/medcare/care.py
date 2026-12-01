@@ -7,8 +7,9 @@ from uuid import UUID
 from fastapi import APIRouter, HTTPException, Query, Response
 from sqlalchemy import Date, cast, delete, func, select, tuple_, update
 from sqlalchemy.dialects.postgresql import insert
+from sqlalchemy.orm import aliased
 
-from medcare.access import audit, confirm_dose, patient_access
+from medcare.access import audit, confirm_dose, patient_access, patient_management
 from medcare.api import CurrentUser, Database
 from medcare.models import (
     DiaryEntry,
@@ -20,12 +21,14 @@ from medcare.models import (
     Patient,
     Prescription,
     Schedule,
+    User,
 )
 from medcare.schemas import (
     AcceptInput,
     DailyScheduleInput,
     DiaryInput,
     DiaryView,
+    DoseAction,
     DoseHistoryView,
     DoseView,
     InviteInput,
@@ -57,7 +60,9 @@ def required(value):
 async def owned_patient(db: Database, patient_id: UUID, user: CurrentUser) -> Patient:
     return required(
         await db.scalar(
-            select(Patient).where(Patient.id == patient_id, Patient.owner_id == user.id)
+            select(Patient).where(
+                Patient.id == patient_id, Patient.owner_id == user.id, Patient.archived_at.is_(None)
+            )
         )
     )
 
@@ -68,10 +73,22 @@ async def visible_patient(db: Database, patient_id: UUID, user: CurrentUser) -> 
     )
 
 
+async def managed_patient(db: Database, patient_id: UUID, user: CurrentUser) -> Patient:
+    return required(
+        await db.scalar(
+            select(Patient).where(Patient.id == patient_id, patient_management(user.id))
+        )
+    )
+
+
 @care.get("/me")
 async def me(user: CurrentUser) -> Preferences:
     return Preferences(
-        locale=user.locale, private_notices=user.private_notices, senior_mode=user.senior_mode
+        locale=user.locale,
+        private_notices=user.private_notices,
+        senior_mode=user.senior_mode,
+        timezone=user.timezone,
+        theme=user.theme,
     )
 
 
@@ -80,17 +97,21 @@ async def preferences(data: Preferences, user: CurrentUser, db: Database) -> Pre
     user.locale = data.locale
     user.private_notices = data.private_notices
     user.senior_mode = data.senior_mode
+    user.timezone = data.timezone
+    user.theme = data.theme
     audit(db, user.id, user.id, "preferences.updated")
     return data
 
 
 @care.post("/patients", status_code=201)
 async def add_patient(data: PatientInput, user: CurrentUser, db: Database) -> PatientView:
-    patient = Patient(owner_id=user.id, name=data.name)
+    patient = Patient(owner_id=user.id, **data.model_dump())
     db.add(patient)
     await db.flush()
     audit(db, user.id, patient.id, "patient.created")
-    return PatientView(id=patient.id, name=patient.name, can_manage=True)
+    return PatientView(
+        id=patient.id, name=patient.name, avatar=patient.avatar, can_manage=True, role="OWNER"
+    )
 
 
 @care.get("/patients")
@@ -100,9 +121,24 @@ async def patients(
     query = select(Patient).where(patient_access(user.id)).order_by(Patient.id).limit(limit)
     if after:
         query = query.where(Patient.id > after)
+    grants = (
+        select(FamilyGrant.role)
+        .where(FamilyGrant.patient_id == Patient.id, FamilyGrant.user_id == user.id)
+        .scalar_subquery()
+    )
     return [
-        PatientView(id=row.id, name=row.name, can_manage=row.owner_id == user.id)
-        for row in await db.scalars(query)
+        PatientView(
+            id=row.id,
+            name=row.name,
+            avatar=row.avatar,
+            has_photo=has_photo,
+            sharing_allowed=row.sharing_allowed,
+            role="OWNER" if row.owner_id == user.id else role,
+            can_manage=row.owner_id == user.id or role == "ADMIN",
+        )
+        for row, role, has_photo in await db.execute(
+            query.add_columns(grants, Patient.photo.is_not(None))
+        )
     ]
 
 
@@ -110,7 +146,11 @@ async def patients(
 async def new_invite(
     patient_id: UUID, data: InviteInput, user: CurrentUser, db: Database
 ) -> dict[str, str]:
-    patient = await owned_patient(db, patient_id, user)
+    patient = await managed_patient(db, patient_id, user)
+    if not patient.sharing_allowed and data.role != "PATIENT":
+        raise HTTPException(403, "Patient paused sharing")
+    if data.role == "ADMIN" and patient.owner_id != user.id:
+        raise HTTPException(403, "Only owner can grant admin access")
     code = opaque_token()
     db.add(
         FamilyInvite(
@@ -119,6 +159,7 @@ async def new_invite(
             expires_at=datetime.now(UTC) + timedelta(hours=12),
             notify=data.notify,
             telegram_id=data.telegram_id,
+            role=data.role,
         )
     )
     audit(db, user.id, patient.id, "family.invited")
@@ -140,6 +181,8 @@ async def accept_invite(data: AcceptInput, user: CurrentUser, db: Database) -> P
                     | (FamilyInvite.telegram_id == user.telegram_id)
                 ),
                 Patient.owner_id != user.id,
+                Patient.archived_at.is_(None),
+                Patient.sharing_allowed | (FamilyInvite.role == "PATIENT"),
             )
             .with_for_update(of=Patient)
         )
@@ -149,7 +192,7 @@ async def accept_invite(data: AcceptInput, user: CurrentUser, db: Database) -> P
             await db.execute(
                 delete(FamilyInvite)
                 .where(FamilyInvite.digest == hashed, FamilyInvite.expires_at > datetime.now(UTC))
-                .returning(FamilyInvite.notify)
+                .returning(FamilyInvite.notify, FamilyInvite.role)
             )
         ).one_or_none()
     )
@@ -160,32 +203,96 @@ async def accept_invite(data: AcceptInput, user: CurrentUser, db: Database) -> P
     )
     if active_grants >= 10:
         raise HTTPException(409, "Family access limit reached")
+    if await db.scalar(
+        select(FamilyGrant.user_id).where(
+            FamilyGrant.patient_id == patient.id,
+            FamilyGrant.user_id == user.id,
+            FamilyGrant.revoked_at.is_(None),
+        )
+    ):
+        raise HTTPException(409, "This account is already connected")
+    if invite.role == "PATIENT" and not await db.scalar(
+        select(FamilyGrant.user_id)
+        .where(
+            FamilyGrant.patient_id == patient.id,
+            FamilyGrant.role == "PATIENT",
+            FamilyGrant.revoked_at.is_(None),
+        )
+        .limit(1)
+    ):
+        patient.sharing_allowed = False
+        audit(db, user.id, patient.id, "patient.sharing_awaits_consent")
     await db.execute(
         insert(FamilyGrant)
         .values(
-            patient_id=patient.id, user_id=user.id, notify=invite.notify, display_name=data.name
+            patient_id=patient.id,
+            user_id=user.id,
+            notify=invite.notify,
+            display_name=data.name,
+            connected_at=datetime.now(UTC),
+            role=invite.role,
         )
         .on_conflict_do_update(
             index_elements=[FamilyGrant.patient_id, FamilyGrant.user_id],
-            set_={"revoked_at": None, "notify": invite.notify, "display_name": data.name},
+            set_={
+                "revoked_at": None,
+                "notify": invite.notify,
+                "display_name": data.name,
+                "connected_at": datetime.now(UTC),
+                "role": invite.role,
+            },
         )
     )
     audit(db, user.id, patient.id, "family.accepted")
-    return PatientView(id=patient.id, name=patient.name, can_manage=False)
+    return PatientView(
+        id=patient.id,
+        name=patient.name,
+        avatar=patient.avatar,
+        can_manage=invite.role == "ADMIN",
+        role=invite.role,
+        sharing_allowed=patient.sharing_allowed,
+    )
 
 
 @care.get("/patients/{patient_id}/family")
 async def family(patient_id: UUID, user: CurrentUser, db: Database) -> list[dict]:
-    await owned_patient(db, patient_id, user)
-    grants = await db.scalars(
-        select(FamilyGrant).where(
-            FamilyGrant.patient_id == patient_id, FamilyGrant.revoked_at.is_(None)
+    patient = await visible_patient(db, patient_id, user)
+    can_manage = (
+        await db.scalar(
+            select(Patient.id).where(Patient.id == patient_id, patient_management(user.id))
         )
+        is not None
     )
-    return [
-        {"user_id": grant.user_id, "notify": grant.notify, "display_name": grant.display_name}
-        for grant in grants
+    grants = await db.execute(
+        select(FamilyGrant, User)
+        .join(User, User.id == FamilyGrant.user_id)
+        .where(FamilyGrant.patient_id == patient_id, FamilyGrant.revoked_at.is_(None))
+    )
+    members = [
+        {
+            "user_id": grant.user_id,
+            "notify": grant.notify,
+            "display_name": grant.display_name or member.telegram_name,
+            "role": grant.role,
+            "connected_at": grant.connected_at,
+            "telegram_connected": member.chat_id is not None,
+            "username": member.username if can_manage or member.id == user.id else None,
+            "rules": grant.rules if can_manage or member.id == user.id else {},
+        }
+        for grant, member in grants
     ]
+    owner = await db.get(User, patient.owner_id)
+    members.append(
+        {
+            "user_id": owner.id,
+            "notify": owner.notification_rules.get("mode") != "DISABLED",
+            "display_name": owner.telegram_name,
+            "role": "OWNER",
+            "telegram_connected": owner.chat_id is not None,
+            "rules": {},
+        }
+    )
+    return members
 
 
 @care.delete("/patients/{patient_id}/family/{member_id}", status_code=204)
@@ -193,10 +300,19 @@ async def revoke(patient_id: UUID, member_id: UUID, user: CurrentUser, db: Datab
     required(
         await db.scalar(
             select(Patient)
-            .where(Patient.id == patient_id, Patient.owner_id == user.id)
+            .where(Patient.id == patient_id, patient_management(user.id))
             .with_for_update()
         )
     )
+    grant = await db.get(FamilyGrant, (patient_id, member_id))
+    if (
+        grant
+        and grant.role == "ADMIN"
+        and not await db.scalar(
+            select(Patient.id).where(Patient.id == patient_id, Patient.owner_id == user.id)
+        )
+    ):
+        raise HTTPException(403, "Only owner can revoke admin access")
     changed = await db.scalar(
         update(FamilyGrant)
         .where(
@@ -218,6 +334,14 @@ async def revoke(patient_id: UUID, member_id: UUID, user: CurrentUser, db: Datab
             )
             .values(status="cancelled")
         )
+        await db.execute(
+            update(Outbox)
+            .where(
+                Outbox.recipient_id == member_id,
+                Outbox.event_id.in_(select(DoseEvent.id).where(DoseEvent.patient_id == patient_id)),
+            )
+            .values(message_dirty=False)
+        )
         audit(db, user.id, patient_id, "family.revoked")
 
 
@@ -225,7 +349,7 @@ async def revoke(patient_id: UUID, member_id: UUID, user: CurrentUser, db: Datab
 async def new_medication(
     patient_id: UUID, data: MedicationInput, user: CurrentUser, db: Database
 ) -> MedicationView:
-    await owned_patient(db, patient_id, user)
+    await managed_patient(db, patient_id, user)
     row = Medication(patient_id=patient_id, **data.model_dump())
     db.add(row)
     await db.flush()
@@ -258,7 +382,7 @@ async def owned_medication(db: Database, medication_id: UUID, user: CurrentUser)
         await db.scalar(
             select(Medication)
             .join(Patient, Patient.id == Medication.patient_id)
-            .where(Medication.id == medication_id, Patient.owner_id == user.id)
+            .where(Medication.id == medication_id, patient_management(user.id))
         )
     )
 
@@ -310,7 +434,7 @@ def prescription_owner(user_id: UUID):
         select(Prescription.id)
         .join(Medication, Medication.id == Prescription.medication_id)
         .join(Patient, Patient.id == Medication.patient_id)
-        .where(Patient.owner_id == user_id)
+        .where(patient_management(user_id))
     )
 
 
@@ -364,7 +488,7 @@ async def add_daily_schedule(
     required(
         await db.scalar(
             select(Patient.id)
-            .where(Patient.id == patient_id, Patient.owner_id == user.id)
+            .where(Patient.id == patient_id, patient_management(user.id))
             .with_for_update()
         )
     )
@@ -492,22 +616,42 @@ async def doses(
     db: Database,
     limit: PageSize = 30,
     before: UUID | None = None,
+    start: datetime | None = None,
+    end: datetime | None = None,
+    medication: UUID | None = None,
+    status: str | None = None,
+    confirmed_by: UUID | None = None,
 ) -> list[DoseHistoryView]:
     await visible_patient(db, patient_id, user)
+    confirmer = aliased(User)
+    confirming_grant = aliased(FamilyGrant)
     entries = (
         select(
             DoseEvent.id,
             DoseEvent.schedule_id,
             DoseEvent.due_at,
             DoseEvent.taken_at,
+            DoseEvent.status,
+            DoseEvent.confirmed_by,
+            DoseEvent.actual_at,
+            DoseEvent.comment,
+            func.coalesce(confirming_grant.display_name, confirmer.telegram_name).label(
+                "confirmed_name"
+            ),
             Medication.id.label("medication_id"),
-            Medication.name.label("medication_name"),
+            func.coalesce(DoseEvent.medication_name, Medication.name).label("medication_name"),
         )
         .select_from(DoseEvent)
         .join(Schedule, Schedule.id == DoseEvent.schedule_id)
         .join(Prescription, Prescription.id == Schedule.prescription_id)
         .join(Medication, Medication.id == Prescription.medication_id)
         .join(Patient, Patient.id == DoseEvent.patient_id)
+        .outerjoin(confirmer, confirmer.id == DoseEvent.confirmed_by)
+        .outerjoin(
+            confirming_grant,
+            (confirming_grant.user_id == DoseEvent.confirmed_by)
+            & (confirming_grant.patient_id == DoseEvent.patient_id),
+        )
         .where(DoseEvent.patient_id == patient_id, patient_access(user.id))
         .order_by(DoseEvent.due_at.desc(), DoseEvent.id.desc())
         .limit(limit)
@@ -516,12 +660,36 @@ async def doses(
         anchor = await db.execute(entries.where(DoseEvent.id == before))
         row = required(anchor.one_or_none())
         entries = entries.where(tuple_(DoseEvent.due_at, DoseEvent.id) < (row.due_at, row.id))
+    for column, value in (
+        (Medication.id, medication),
+        (DoseEvent.status, status),
+        (DoseEvent.confirmed_by, confirmed_by),
+    ):
+        if value is not None:
+            entries = entries.where(column == value)
+    if start is not None:
+        entries = entries.where(DoseEvent.due_at >= start)
+    if end is not None:
+        entries = entries.where(DoseEvent.due_at < end)
     return [DoseHistoryView.model_validate(row) for row in (await db.execute(entries)).mappings()]
 
 
 @care.post("/doses/{event_id}/confirm")
 async def take(event_id: UUID, user: CurrentUser, db: Database) -> DoseView:
     return DoseView.model_validate(required(await confirm_dose(db, event_id, user.id)))
+
+
+@care.put("/doses/{event_id}/status")
+async def dose_status(
+    event_id: UUID, data: DoseAction, user: CurrentUser, db: Database, correct: bool = False
+) -> DoseView:
+    if data.actual_at and data.actual_at > datetime.now(UTC):
+        raise HTTPException(422, "Actual intake cannot be in the future")
+    if data.status == "CANCELLED":
+        correct = True
+    return DoseView.model_validate(
+        required(await confirm_dose(db, event_id, user.id, **data.model_dump(), correct=correct))
+    )
 
 
 @care.post("/patients/{patient_id}/diary", status_code=201)
@@ -564,16 +732,27 @@ async def diary(
 async def analytics(patient_id: UUID, user: CurrentUser, db: Database) -> dict[str, int]:
     await visible_patient(db, patient_id, user)
     now = datetime.now(UTC)
-    recorded, confirmed = (
+    recorded, confirmed, missed, cancelled = (
         await db.execute(
-            select(func.count(), func.count(DoseEvent.taken_at)).where(
+            select(
+                func.count(),
+                func.count(DoseEvent.taken_at),
+                func.count().filter(DoseEvent.status == "MISSED"),
+                func.count().filter(DoseEvent.status == "CANCELLED"),
+            ).where(
                 DoseEvent.patient_id == patient_id,
                 DoseEvent.due_at >= now - timedelta(days=30),
                 DoseEvent.due_at <= now,
             )
         )
     ).one()
-    return {"recorded": recorded, "confirmed": confirmed, "unconfirmed": recorded - confirmed}
+    return {
+        "recorded": recorded,
+        "confirmed": confirmed,
+        "missed": missed,
+        "cancelled": cancelled,
+        "unconfirmed": recorded - confirmed - missed - cancelled,
+    }
 
 
 @care.get("/patients/{patient_id}/reports/doses.csv")
@@ -585,7 +764,13 @@ async def dose_report(
     day = cast(func.timezone("UTC", DoseEvent.due_at), Date)
     start = datetime.combine(now.date() - timedelta(days=days - 1), time.min, UTC)
     counts = await db.execute(
-        select(day, func.count(), func.count(DoseEvent.taken_at))
+        select(
+            day,
+            func.count(),
+            func.count(DoseEvent.taken_at),
+            func.count().filter(DoseEvent.status == "MISSED"),
+            func.count().filter(DoseEvent.status == "CANCELLED"),
+        )
         .where(
             DoseEvent.patient_id == patient_id,
             DoseEvent.due_at >= start,
@@ -596,8 +781,11 @@ async def dose_report(
     )
     csv_file = StringIO(newline="")
     writer = csv.writer(csv_file)
-    writer.writerow(("day_utc", "recorded", "confirmed", "unconfirmed"))
-    writer.writerows((date, total, taken, total - taken) for date, total, taken in counts)
+    writer.writerow(("day_utc", "recorded", "confirmed", "unconfirmed", "missed", "cancelled"))
+    writer.writerows(
+        (date, total, taken, total - taken - missed - cancelled, missed, cancelled)
+        for date, total, taken, missed, cancelled in counts
+    )
     audit(db, user.id, patient_id, "report.exported")
     return Response(
         csv_file.getvalue(),

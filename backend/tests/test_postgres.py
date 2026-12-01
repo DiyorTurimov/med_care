@@ -44,9 +44,11 @@ async def database():
 
 
 def client(app):
-    return AsyncClient(
+    instance = AsyncClient(
         transport=ASGITransport(app=app), base_url=ORIGIN, headers={"Origin": ORIGIN}
     )
+    instance.test_app = app
+    return instance
 
 
 async def request_json(client, method, path, status, **kwargs):
@@ -55,13 +57,18 @@ async def request_json(client, method, path, status, **kwargs):
     return result.json() if result.content else None
 
 
-async def signin(client, account):
-    proof = init_data(account, datetime.now(UTC))
+async def signin(client, account, *, connected=True):
+    proof = init_data(account, datetime.now(UTC), uuid4().hex)
     response = await client.post("/api/auth/telegram", json={"init_data": proof})
     assert response.status_code == 204, response.text
     assert all(
         flag in response.headers["set-cookie"] for flag in ("Secure", "HttpOnly", "SameSite=lax")
     )
+    if connected:
+        async with client.test_app.state.sessions.begin() as db:
+            await db.execute(
+                update(User).where(User.telegram_id == account).values(chat_id=account)
+            )
     return proof
 
 
@@ -132,11 +139,13 @@ async def test_family_access_confirmation_and_browser_sessions(database):
         assert (
             await request_json(member, "GET", f"/patients/{patient}/doses?before={dose}", 200) == []
         )
-        await request_json(member, "POST", f"/doses/{dose}/confirm", 404)
+        await request_json(stranger, "POST", f"/doses/{dose}/confirm", 404)
         first, second = await asyncio.gather(
-            *[request_json(owner, "POST", f"/doses/{dose}/confirm", 200) for _ in range(2)]
+            request_json(owner, "POST", f"/doses/{dose}/confirm", 200),
+            request_json(member, "POST", f"/doses/{dose}/confirm", 200),
         )
         assert first["taken_at"] == second["taken_at"]
+        assert first["confirmed_by"] == second["confirmed_by"]
         async with sessions.begin() as db:
             outbox = (await db.execute(select(Outbox.kind, Outbox.status))).all()
             assert set(outbox) == {
@@ -159,11 +168,17 @@ async def test_family_access_confirmation_and_browser_sessions(database):
         await request_json(member, "GET", "/me", 200)
         await request_json(stranger, "POST", "/auth/browser", 401, json={"code": code})
         summary = await request_json(owner, "GET", f"/patients/{patient}/analytics", 200)
-        assert summary == {"recorded": 1, "confirmed": 1, "unconfirmed": 0}
+        assert summary == {
+            "recorded": 1,
+            "confirmed": 1,
+            "unconfirmed": 0,
+            "missed": 0,
+            "cancelled": 0,
+        }
         report = await owner.get(f"/api/patients/{patient}/reports/doses.csv")
         assert report.status_code == 200
         assert report.headers["cache-control"] == "no-store"
-        assert report.text.strip().endswith(",1,1,0")
+        assert report.text.strip().endswith(",1,1,0,0,0")
 
 
 async def test_telegram_menu_daily_schedules_and_multiple_recipients(database):
@@ -266,6 +281,8 @@ async def test_telegram_menu_daily_schedules_and_multiple_recipients(database):
             invite = await chat(str(account))
             assert not invite.protect_content
             command = invite.text.splitlines()[-1]
+            if account == 5103:
+                command = command.replace("/join ", "/start join_")
             assert "недоступно" in (await chat(command, account=5104)).text
             assert "Подключён профиль" in (await chat(command, account=account)).text
 
@@ -294,10 +311,9 @@ async def test_telegram_menu_daily_schedules_and_multiple_recipients(database):
             }
         relative = next(item for item in deliveries if item.chat_id == 5102)
         body, markup = delivery_message(relative, ORIGIN)
-        assert body.startswith(relative.medication) and "Тестовый профиль" not in body
-        who = markup.inline_keyboard[0][0].callback_data
-        assert "Тестовый профиль" in (await chat(who, account=5102, callback=True)).text
-        assert "недоступна" in (await chat(who, account=5104, callback=True)).text
+        assert body.startswith(relative.medication) and "Тестовый профиль" in body
+        confirm = markup.inline_keyboard[0][0].callback_data
+        assert "убедились" in (await chat(confirm, account=5102, callback=True)).text
 
         history_picker = await chat(history, callback=True)
         result = await chat(action(history_picker, "Тестовый профиль"), callback=True)
@@ -336,6 +352,177 @@ async def test_mini_app_reminders_are_atomic_and_shared_with_family(database):
         await request_json(owner, "DELETE", f"/schedules/{saved[1]['id']}", 204)
         remaining = await request_json(member, "GET", f"{path}?after={saved[1]['id']}", 200)
         assert [entry["id"] for entry in remaining] == [saved[2]["id"]]
+
+
+async def test_family_health_courses_roles_and_shared_state(database):
+    from medcare.scheduler import refresh_messages
+
+    settings, sessions = database
+    app = create_app(settings)
+    async with app.router.lifespan_context(app), client(app) as owner:
+        await signin(owner, 6101)
+        patient = await request_json(
+            owner, "POST", "/patients", 201, json={"name": "Synthetic patient", "avatar": "🌿"}
+        )
+        path = f"/patients/{patient['id']}"
+        for account in range(6102, 6108):
+            async with client(app) as member:
+                await signin(member, account)
+                role = "HELPER" if account == 6106 else "ADMIN" if account == 6102 else "MEMBER"
+                invite = await request_json(
+                    owner,
+                    "POST",
+                    f"{path}/invites",
+                    201,
+                    json={"notify": True, "role": role, "telegram_id": account},
+                )
+                assert (await request_json(member, "POST", "/family/accept", 200, json=invite))[
+                    "role"
+                ] == role
+        assert len(await request_json(owner, "GET", f"{path}/family", 200)) == 7
+        payload = {
+            "name": "Synthetic A",
+            "times": ["08:00", "12:00", "18:00", "21:00"],
+            "timezone": "Asia/Tashkent",
+            "dosage": "Recorded",
+            "repeat_minutes": 15,
+            "repeat_count": 3,
+        }
+        async with client(app) as admin:
+            await signin(admin, 6102)
+            course = await request_json(admin, "POST", f"{path}/courses", 201, json=payload)
+            await request_json(admin, "DELETE", path, 404)
+        now = datetime.now(UTC)
+        async with sessions.begin() as db:
+            users = (await db.scalars(select(User).where(User.telegram_id >= 6101))).all()
+            members = {user.telegram_id: user.id for user in users}
+        await request_json(
+            owner,
+            "PUT",
+            f"{path}/family/{members[6106]}",
+            204,
+            json={"role": "HELPER", "rules": {"mode": "SCHEDULED"}},
+        )
+        await request_json(
+            owner,
+            "PUT",
+            f"{path}/family/{members[6107]}",
+            204,
+            json={"role": "MEMBER", "rules": {"mode": "DISABLED"}},
+        )
+        async with sessions.begin() as db:
+            slots = (await db.scalars(select(Schedule).order_by(Schedule.local_time))).all()
+            assert len(slots) == 4
+            slots[0].next_due_at = now
+            await db.flush()
+            assert await materialize(db, now) == 1
+            deliveries = []
+            for _ in range(5):
+                delivery = await claim(db, now)
+                deliveries.append(delivery)
+                await db.flush()
+            assert (
+                await db.scalar(
+                    select(func.count()).select_from(Outbox).where(Outbox.status == "pending")
+                )
+                == 15
+            )
+        assert {delivery.chat_id for delivery in deliveries} == set(range(6101, 6106))
+        for delivery in deliveries:
+            async with sessions.begin() as db:
+                await finish(
+                    db, delivery, DeliveryResult("sent", message_id=100 + delivery.chat_id), now
+                )
+        event_id = deliveries[0].event_id
+        async with client(app) as helper:
+            await signin(helper, 6106)
+            result = await request_json(
+                helper, "PUT", f"/doses/{event_id}/status", 200, json={"status": "MISSED"}
+            )
+            assert result["confirmed_by"] == str(members[6106])
+        async with sessions.begin() as db:
+            assert len((await db.scalars(select(Outbox).where(Outbox.message_dirty))).all()) == 5
+            assert not (await db.scalars(select(Outbox).where(Outbox.status == "pending"))).first()
+        edits = []
+
+        async def edit(*values):
+            edits.append(values)
+            return True
+
+        await refresh_messages(sessions, edit)
+        await refresh_messages(sessions, edit)
+        assert {row[0] for row in edits} == set(range(6101, 6106))
+        assert len(edits) == 5 and {row[2] for row in edits} == {"MISSED"}
+        await request_json(
+            owner,
+            "PUT",
+            f"/medications/{course['id']}/course",
+            200,
+            json={**payload, "name": "Synthetic B", "times": ["20:00"]},
+        )
+        history = await request_json(owner, "GET", f"{path}/doses?status=MISSED", 200)
+        assert history[0]["medication_name"] == "Synthetic A"
+
+
+async def test_patient_can_control_family_access_and_photos(database):
+    settings, _ = database
+    app = create_app(settings)
+    async with (
+        app.router.lifespan_context(app),
+        client(app) as owner,
+        client(app) as patient,
+        client(app) as relative,
+    ):
+        await signin(owner, 7101)
+        await signin(patient, 7102)
+        await signin(relative, 7103, connected=False)
+        created = await request_json(owner, "POST", "/patients", 201, json={"name": "Synthetic"})
+        path = f"/patients/{created['id']}"
+        family = await request_json(owner, "POST", f"{path}/invites", 201, json={"notify": True})
+        await request_json(relative, "POST", "/family/accept", 200, json=family)
+        invitation = await request_json(
+            owner, "POST", f"{path}/invites", 201, json={"role": "PATIENT"}
+        )
+        assert not (await request_json(patient, "POST", "/family/accept", 200, json=invitation))[
+            "sharing_allowed"
+        ]
+        await request_json(relative, "GET", f"{path}/courses", 404)
+        await request_json(patient, "PUT", f"{path}/sharing", 204, json={"allowed": True})
+        await request_json(relative, "GET", f"{path}/courses", 200)
+        await request_json(relative, "PUT", f"{path}/photo", 404, content=b"test")
+        await request_json(owner, "PUT", f"{path}/photo", 415, content=b"test")
+        await request_json(owner, "PUT", f"{path}/photo", 204, content=b"\x89PNG\r\n\x1a\nfixture")
+        photo = await relative.get(f"/api{path}/photo")
+        assert photo.status_code == 200 and photo.headers["content-type"] == "image/png"
+        assert photo.headers["cache-control"] == "no-store"
+        await request_json(patient, "PUT", f"{path}/sharing", 204, json={"allowed": False})
+        assert (await relative.get(f"/api{path}/photo")).status_code == 404
+
+
+async def test_dev_session_only_works_on_explicit_local_configuration(database):
+
+    settings, _ = database
+    normal = create_app(settings)
+    async with normal.router.lifespan_context(normal), client(normal) as browser:
+        await request_json(browser, "POST", "/auth/development", 404)
+    with pytest.raises(ValueError, match="local development"):
+        create_app(settings.model_copy(update={"dev_login": True}))
+    local_origin = "http://localhost:5173"
+    local = create_app(
+        settings.model_copy(
+            update={"dev_login": True, "web_origin": local_origin, "cookie_secure": False}
+        )
+    )
+    async with (
+        local.router.lifespan_context(local),
+        AsyncClient(
+            transport=ASGITransport(app=local),
+            base_url=local_origin,
+            headers={"Origin": local_origin},
+        ) as browser,
+    ):
+        await request_json(browser, "POST", "/auth/development", 204)
+        assert (await request_json(browser, "GET", "/me", 200))["timezone"] == "Asia/Tashkent"
 
 
 async def test_scheduler_batch_restart_and_rate_limit(database):
@@ -425,7 +612,7 @@ async def test_scheduler_batch_restart_and_rate_limit(database):
 
 async def test_fastapi_lifespan_runs_polling_and_delivery(database, monkeypatch):
     from aiogram.client.session.base import BaseSession
-    from aiogram.methods import GetMe, GetUpdates, SendMessage
+    from aiogram.methods import GetMe, GetUpdates, SendMessage, SetChatMenuButton
     from aiogram.types import User as TelegramUser
 
     from medcare import telegram
@@ -452,6 +639,8 @@ async def test_fastapi_lifespan_runs_polling_and_delivery(database, monkeypatch)
             if isinstance(method, GetUpdates):
                 await asyncio.sleep(0.02)
                 return []
+            if isinstance(method, SetChatMenuButton):
+                return True
             if isinstance(method, SendMessage):
                 delivered.append(method)
                 return True

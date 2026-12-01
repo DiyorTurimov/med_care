@@ -1,10 +1,11 @@
 import { Download, FileText, Plus, Sparkles, Trash, UploadCloud, UserRound } from 'lucide-react'
 import { useState, type FormEvent } from 'react'
-import { api, download, json, type Diary, type DocumentRecord, type Family, type Patient } from './api'
+import { api, download, json, type Diary, type DocumentRecord, type Family, type Locale, type Patient } from './api'
 import type { Run, ViewProps } from './App'
 import { formatDate, type Translate } from './i18n'
 import { useResource } from './state'
 import { Button, Card, Input } from './ui'
+import { MemberSchedule, roles } from './MemberSchedule'
 
 function onForm(event: FormEvent<HTMLFormElement>) {
   event.preventDefault()
@@ -84,13 +85,16 @@ export function Documents({ patient, locale, t, revision, run }: ViewProps) {
   </>
 }
 
-export function FamilyView({ patient, revision, t, run, onAccepted }: {
-  patient?: Patient; revision: number; t: Translate; run: Run; onAccepted: () => Promise<void>
+export function FamilyView({ patient, revision, t, locale, run, onAccepted }: {
+  patient?: Patient; revision: number; t: Translate; locale: Locale; run: Run; onAccepted: () => Promise<void>
 }) {
   const [code, setCode] = useState<string>()
   const [copied, setCopied] = useState(false)
-  const path = patient?.can_manage ? `/patients/${patient.id}/family` : null
+  const [editing, setEditing] = useState<string>()
+  const [revoking, setRevoking] = useState<string>()
+  const path = patient ? `/patients/${patient.id}/family` : null
   const members = useResource<Family[]>(path, revision)
+  const bot = useResource<{ username?: string }>('/telegram', 0)
   return <div className="section-grid">
     <Card className="form-card"><h2>{t('accept')}</h2><form className="stack-form" onSubmit={(event) => {
       const { form, data } = onForm(event)
@@ -103,23 +107,27 @@ export function FamilyView({ patient, revision, t, run, onAccepted }: {
       <label>{t('profileName')}<Input name="name" maxLength={100} /></label>
       <Button type="submit">{t('accept')}</Button>
     </form></Card>
-    {path && <Card className="form-card"><h2>{t('invite')}</h2><form className="stack-form" onSubmit={(event) => {
+    {path && patient?.can_manage && <Card className="form-card"><h2>{t('invite')}</h2><form className="stack-form" onSubmit={(event) => {
       const { form, data } = onForm(event)
       void run(async () => {
         const telegramId = String(data.get('telegram_id')).trim()
+        const role = data.get('role')
         const result = await api<{ code: string }>(`/patients/${patient!.id}/invites`, json('POST', {
           notify: data.has('notify'), ...(telegramId ? { telegram_id: Number(telegramId) } : {}),
+          ...(role !== 'MEMBER' ? { role } : {}),
         }))
         form.reset(); setCode(result.code); setCopied(false)
       })
     }}>
       <label className="checkbox"><input name="consent" type="checkbox" required />{t('inviteConsent')}</label>
       <label>Telegram ID<Input name="telegram_id" inputMode="numeric" pattern="[1-9][0-9]{0,15}" maxLength={16} /></label>
+      <label>{t('role')}<select className="input" name="role" defaultValue="MEMBER">{roles.filter((role) => role !== 'ADMIN' || patient.role === 'OWNER').map((role) => <option key={role}>{role}</option>)}</select></label>
       <small>{t('inviteTelegramId')}</small>
       <label className="checkbox"><input name="notify" type="checkbox" defaultChecked />{t('inviteNotify')}</label>
       <Button type="submit">{t('invite')}</Button>
     </form>{code && <div className="notice stack-form">
       <p>{t('inviteReady')}</p>
+      {bot.data?.username && <a className="button button-secondary" target="_blank" rel="noopener noreferrer" href={`https://t.me/${bot.data.username}?start=join_${code}`}>{t('shareInvite')}</a>}
       <Input aria-label={t('inviteCode')} value={code} readOnly onFocus={(event) => event.target.select()} />
       {navigator.clipboard?.writeText && <Button variant="secondary" onClick={() => {
         void navigator.clipboard.writeText(code).then(() => setCopied(true)).catch(() => {
@@ -131,11 +139,21 @@ export function FamilyView({ patient, revision, t, run, onAccepted }: {
     {path && <Card className="section-wide"><h2>{t('family')}</h2>
       {members.error ? <p className="error" role="alert">{t(members.error)}</p> :
         !members.data?.length ? <Empty loading={!members.data} message={t(members.data ? 'emptyFamily' : 'loading')} /> :
-        <ul className="record-list">{members.data.map((member) => <li key={member.user_id}>
+        <ul className="record-list">{members.data.map((member) => <li key={member.user_id} className={editing === member.user_id ? 'member-open' : undefined}>
           <div className="record-leading"><div className="icon-tile"><UserRound size={19} /></div><div>
             <strong>{member.display_name || member.user_id.slice(0, 8)}</strong>
-            <small>{t(member.notify ? 'receivesReminders' : 'accessOnly')}</small></div></div>
-          <Button variant="secondary" onClick={() => void run(async () => { await api(`${path}/${member.user_id}`, json('DELETE')) })}>{t('revoke')}</Button>
+            <small>{member.role} · {t(member.notify ? 'receivesReminders' : 'accessOnly')}</small>
+            {member.telegram_connected !== undefined && <small>{t(member.telegram_connected ? 'connected' : 'notConnected')}</small>}</div></div>
+          {patient?.can_manage && member.role !== 'OWNER' && (patient.role === 'OWNER' || member.role !== 'ADMIN') && <>
+            <div className="actions">
+              <Button variant="secondary" onClick={() => setEditing(editing === member.user_id ? undefined : member.user_id)}>{t('edit')}</Button>
+              {revoking === member.user_id ? <>
+                <Button onClick={() => void run(async () => { await api(`${path}/${member.user_id}`, json('DELETE')); setRevoking(undefined) })}>{t('revoke')}</Button>
+                <Button variant="ghost" onClick={() => setRevoking(undefined)}>{t('cancel')}</Button>
+              </> : <Button variant="ghost" onClick={() => setRevoking(member.user_id)}>{t('revoke')}</Button>}
+            </div>
+            {editing === member.user_id && <MemberSchedule key={member.user_id} member={member} path={`${path}/${member.user_id}`} t={t} locale={locale} run={run} owner={patient.role === 'OWNER'} onClose={() => setEditing(undefined)} />}
+          </>}
         </li>)}</ul>}
     </Card>}
   </div>

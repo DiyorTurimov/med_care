@@ -16,6 +16,7 @@ from medcare.care import care
 from medcare.config import Settings
 from medcare.database import build_database
 from medcare.documents import FILE_LIMIT, UPLOAD_PATH, documents
+from medcare.health import IMAGE_LIMIT, health
 from medcare.models import Schedule
 
 LOG = logging.getLogger("medcare")
@@ -86,6 +87,12 @@ def create_app(settings: Settings | None = None) -> FastAPI:
             length = request.headers.get("content-length", "")
             uploading = request.method == "POST" and request.url.path == UPLOAD_PATH
             maximum = FILE_LIMIT if uploading else 16_384
+            if (
+                request.method == "PUT"
+                and request.url.path.startswith(("/api/patients/", "/api/medications/"))
+                and request.url.path.endswith("/photo")
+            ):
+                maximum = IMAGE_LIMIT
             if length.isdigit() and int(length) > maximum:
                 return JSONResponse({"detail": "Payload too large"}, status_code=413)
         response = await call_next(request)
@@ -130,6 +137,7 @@ def create_app(settings: Settings | None = None) -> FastAPI:
 
     app.include_router(auth, prefix="/api")
     app.include_router(care, prefix="/api")
+    app.include_router(health, prefix="/api")
     app.include_router(documents, prefix="/api")
     app.include_router(assistant, prefix="/api")
     return app

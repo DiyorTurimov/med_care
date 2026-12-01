@@ -12,7 +12,8 @@ from pydantic import ValidationError
 from sqlalchemy import select
 
 from medcare import care
-from medcare.access import get_or_register_user, patient_access
+from medcare.access import get_or_register_user, patient_access, register_private_chat
+from medcare.health import today
 from medcare.models import DoseEvent, FamilyGrant, Patient
 from medcare.schemas import (
     AcceptInput,
@@ -147,9 +148,10 @@ async def family_page(db, user, patient_id):
         name = member["display_name"] or f"Получатель {index}"
         status = "получает уведомления" if member["notify"] else "доступ к профилю"
         lines.append(f"{index}. {name} · {status}")
-        rows.append(
-            [page_button(f"Отключить доступ №{index}", "revoke", patient_id, member["user_id"])]
-        )
+        if member["role"] != "OWNER":
+            rows.append(
+                [page_button(f"Отключить доступ №{index}", "revoke", patient_id, member["user_id"])]
+            )
     rows.append([button("Создать приглашение", "invite", patient_id)])
     rows.append([button("Пригласить по Telegram ID", "invite_id", patient_id)])
     return "\n".join(
@@ -163,26 +165,45 @@ def build_care_router(sessions, open_web):
     router.callback_query.filter(F.message.chat.type == "private")
 
     @router.message(Command("start", "help", "cancel"))
-    async def start(message: Message, state: FSMContext) -> None:
+    async def start(message: Message, state: FSMContext, command: CommandObject) -> None:
         await state.clear()
         async with sessions.begin() as db:
-            user = await get_or_register_user(db, message.from_user.id)
+            user = await register_private_chat(
+                db,
+                message.from_user.id,
+                message.chat.id,
+                message.from_user.full_name,
+                message.from_user.username,
+            )
+        if command.args and command.args.startswith("join_"):
+            await join_code(message, command.args[5:], state)
+            return
         await reply(
             message,
             "В «Напоминаниях» видно расписание, а в «Истории приёмов» можно проверить "
             "и подтвердить приём. Чтобы настроить график, выберите «Добавить расписание». "
             "Подключить получателей можно в разделе «Близкие».\n\n"
             "/id — ваш Telegram ID. /signin — код входа в браузере.",
-            [*menu(), [open_web(user.locale)]],
+            [
+                [open_web(user.locale)],
+                [button("Сегодняшнее расписание", "today")],
+                [button("Мои уведомления", "my_notices"), button("Помощь", "help")],
+                *menu(),
+            ],
         )
 
-    @router.message(Command("join"))
-    async def join(message: Message, command: CommandObject, state: FSMContext) -> None:
+    async def join_code(message: Message, raw: str, state: FSMContext) -> None:
         try:
-            code, _, name = (command.args or "").partition(" ")
+            code, _, name = raw.partition(" ")
             data = AcceptInput(code=code, name=name.strip() or None)
             async with sessions.begin() as db:
-                user = await get_or_register_user(db, message.from_user.id)
+                user = await register_private_chat(
+                    db,
+                    message.from_user.id,
+                    message.chat.id,
+                    message.from_user.full_name,
+                    message.from_user.username,
+                )
                 profile = await care.accept_invite(data, user, db)
         except (HTTPException, ValidationError):
             await reply(message, "Приглашение недоступно или введено неверно.")
@@ -190,8 +211,20 @@ def build_care_router(sessions, open_web):
         await state.clear()
         await reply(message, f"Подключён профиль «{profile.name}».", menu())
 
+    @router.message(Command("join"))
+    async def join(message: Message, command: CommandObject, state: FSMContext) -> None:
+        await join_code(message, command.args or "", state)
+
     @router.message(Command("id"))
     async def show_id(message: Message) -> None:
+        async with sessions.begin() as db:
+            await register_private_chat(
+                db,
+                message.from_user.id,
+                message.chat.id,
+                message.from_user.full_name,
+                message.from_user.username,
+            )
         await reply(message, f"Ваш Telegram ID: {message.from_user.id}")
 
     @router.callback_query(F.data.startswith("care:"))
@@ -208,7 +241,13 @@ def build_care_router(sessions, open_web):
                 if action == "profile":
                     body = "Введите имя профиля. Для отмены используйте /cancel."
                     await state.set_state("care_profile")
-                elif action in {"reminders", "history", "schedule", "family"} and not args:
+                elif action == "help":
+                    body = "Управляйте курсами и семейным доступом в Family Health. /id показывает Telegram ID, /signin выдаёт код входа в браузере."
+                    rows = [[open_web(user.locale)]]
+                elif action == "my_notices":
+                    body = "Настройте личный режим, график или паузу в настройках Family Health."
+                    rows = [[open_web(user.locale)]]
+                elif action in {"reminders", "history", "schedule", "family", "today"} and not args:
                     access = (
                         Patient.owner_id == user.id
                         if action in {"schedule", "family"}
@@ -225,6 +264,17 @@ def build_care_router(sessions, open_web):
                     resource, cursor = callback_ids(args[0])
                     if action == "reminders":
                         body, rows = await reminder_page(db, user, resource, cursor)
+                    elif action == "today":
+                        result = await today(resource, user, db)
+                        zone = ZoneInfo(user.timezone)
+                        lines = [
+                            f"{item['due_at'].astimezone(zone):%H:%M} · {item['medication_name']}"
+                            for item in result["entries"][:15]
+                        ]
+                        body = "\n".join(
+                            ["Сегодняшнее расписание", *(lines or ["На сегодня записей нет."])]
+                        )
+                        rows = [[open_web(user.locale)]]
                     elif action == "history":
                         body, rows = await history_page(db, user, resource, cursor)
                     elif action == "schedule":

@@ -2,17 +2,51 @@ import hashlib
 import hmac
 import json
 from datetime import UTC, datetime, time, timedelta
+from types import SimpleNamespace
+from unittest.mock import AsyncMock
 from urllib.parse import urlencode
 from uuid import uuid4
 
 import pytest
+from aiogram.exceptions import TelegramForbiddenError, TelegramNetworkError, TelegramRetryAfter
+from aiogram.methods import SendMessage
 
+from medcare.notification_rules import NotificationRules
 from medcare.scheduler import Delivery
 from medcare.security import verify_init_data
-from medcare.telegram import delivery_message
+from medcare.telegram import delivery_message, send_delivery
 from medcare.time_rules import next_occurrence
 
 BOT_TOKEN = "123456789:synthetic_token_never_used_in_telegram"
+
+
+def test_notification_windows_and_exceptions():
+    rules = NotificationRules.model_validate(
+        {
+            "mode": "SCHEDULED",
+            "week": {"0": [{"start": "09:00", "end": "12:00"}, {"start": "14:00", "end": "18:00"}]},
+            "overrides": {"2026-12-01": [{"start": "10:00", "end": "17:00"}], "2026-12-07": []},
+            "vacation_start": "2026-12-14",
+            "vacation_end": "2026-12-15",
+            "pause_until": "2026-11-30T03:30:00Z",
+        }
+    )
+    for instant, expected in (
+        ("2026-11-30T04:00:00Z", True),
+        ("2026-11-30T03:59:00Z", False),
+        ("2026-11-30T07:00:00Z", False),
+        ("2026-11-30T09:00:00Z", True),
+        ("2026-11-30T13:00:00Z", False),
+        ("2026-12-01T05:00:00Z", True),
+        ("2026-12-01T12:00:00Z", False),
+        ("2026-12-06T09:00:00Z", False),
+        ("2026-12-07T05:00:00Z", False),
+        ("2026-12-14T05:00:00Z", False),
+    ):
+        assert rules.allows(datetime.fromisoformat(instant)) is expected
+    assert not rules.model_copy(update={"mode": "DISABLED"}).allows(
+        datetime.fromisoformat("2026-11-30T04:00:00Z")
+    )
 
 
 def init_data(telegram_id: int, issued_at: datetime, nonce: str = "fixture") -> str:
@@ -58,3 +92,37 @@ def test_private_message_has_no_medical_details(locale):
     message, markup = delivery_message(delivery, "https://medcare.test")
     assert str(delivery.event_id) not in message
     assert markup.inline_keyboard[0][0].callback_data == f"take:{delivery.event_id}"
+
+
+@pytest.mark.parametrize(
+    ("failure", "expected", "delay"),
+    (
+        (lambda method: TelegramForbiddenError(method=method, message="blocked"), "failed", 0),
+        (
+            lambda method: TelegramRetryAfter(method=method, message="rate", retry_after=12),
+            "retry",
+            12,
+        ),
+        (
+            lambda method: TelegramNetworkError(
+                method=method, message="ClientConnectorError: failed"
+            ),
+            "retry",
+            0,
+        ),
+        (
+            lambda method: TelegramNetworkError(method=method, message="read interrupted"),
+            "uncertain",
+            0,
+        ),
+        (lambda _method: TimeoutError(), "uncertain", 0),
+    ),
+)
+async def test_telegram_failures_are_classified(failure, expected, delay):
+    now = datetime.now(UTC)
+    delivery = Delivery(uuid4(), uuid4(), 1, "initial", "ru", "Synthetic fixture", now, now, 1)
+    bot = SimpleNamespace(
+        send_message=AsyncMock(side_effect=failure(SendMessage(chat_id=1, text="Fixture")))
+    )
+    result = await send_delivery(bot, delivery, "https://medcare.test")
+    assert (result.state, result.retry_after) == (expected, delay)

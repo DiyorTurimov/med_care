@@ -118,6 +118,7 @@ async def new_invite(
             patient_id=patient.id,
             expires_at=datetime.now(UTC) + timedelta(hours=12),
             notify=data.notify,
+            telegram_id=data.telegram_id,
         )
     )
     audit(db, user.id, patient.id, "family.invited")
@@ -134,6 +135,10 @@ async def accept_invite(data: AcceptInput, user: CurrentUser, db: Database) -> P
             .where(
                 FamilyInvite.digest == hashed,
                 FamilyInvite.expires_at > datetime.now(UTC),
+                (
+                    FamilyInvite.telegram_id.is_(None)
+                    | (FamilyInvite.telegram_id == user.telegram_id)
+                ),
                 Patient.owner_id != user.id,
             )
             .with_for_update(of=Patient)

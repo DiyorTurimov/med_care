@@ -215,14 +215,13 @@ async def claim(db: AsyncSession, now: datetime) -> Delivery | None:
     item.status = "sending"
     item.claimed_at = now
     item.attempts += 1
-    disclose = item.kind != "family" and not recipient.private_notices
     return Delivery(
         item.id,
         event.id,
         recipient.telegram_id,
         item.kind,
         recipient.locale,
-        medication.name if disclose else None,
+        medication.name,
         event.due_at,
         item.available_at,
         item.attempts,

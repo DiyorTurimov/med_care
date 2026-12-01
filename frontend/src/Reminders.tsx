@@ -11,6 +11,9 @@ type Reminder = Schedule & { medication_name: string }
 export function Reminders({ patient, locale, t, revision, run }: ViewProps) {
   const [adding, setAdding] = useState(false)
   const [times, setTimes] = useState(1)
+  const [name, setName] = useState('')
+  const defaultTimezone = Intl.DateTimeFormat().resolvedOptions().timeZone || 'Asia/Tashkent'
+  const [timezone, setTimezone] = useState(defaultTimezone)
   const [after, setAfter] = useState<string>()
   const path = `/patients/${patient.id}/reminders`
   const entries = useResource<Reminder[]>(`${path}?limit=31${after ? `&after=${after}` : ''}`, revision)
@@ -19,11 +22,16 @@ export function Reminders({ patient, locale, t, revision, run }: ViewProps) {
   function save(event: FormEvent<HTMLFormElement>) {
     event.preventDefault()
     const data = new FormData(event.currentTarget)
+    const form = event.currentTarget
+    const again = (event.nativeEvent as SubmitEvent).submitter?.getAttribute('value') === 'again'
     void run(async () => {
       await api(path, json('POST', {
         name: data.get('name'), times: data.getAll('clock'), timezone: data.get('timezone'),
       }))
-      setAdding(false)
+      form.reset()
+      setName('')
+      setTimezone(defaultTimezone)
+      setAdding(again)
       setTimes(1)
       setAfter(undefined)
     })
@@ -37,7 +45,7 @@ export function Reminders({ patient, locale, t, revision, run }: ViewProps) {
       </Button>}
     </div>
     {adding && <form className="stack-form reminder-form" onSubmit={save}>
-      <label>{t('medicationName')}<Input name="name" maxLength={120} required /></label>
+      <label>{t('medicationName')}<Input name="name" value={name} onChange={(event) => setName(event.target.value)} maxLength={120} required autoFocus /></label>
       <label>{t('timesPerDay')}<select className="input" value={times} onChange={(event) => setTimes(Number(event.target.value))}>
         {[1, 2, 3].map((count) => <option key={count} value={count}>{count}</option>)}
       </select></label>
@@ -47,9 +55,12 @@ export function Reminders({ patient, locale, t, revision, run }: ViewProps) {
         </label>)}
       </div>
       <details><summary>{t('timezone')}</summary>
-        <label>{t('timezone')}<Input name="timezone" defaultValue={Intl.DateTimeFormat().resolvedOptions().timeZone || 'Asia/Tashkent'} maxLength={80} required /></label>
+        <label>{t('timezone')}<Input name="timezone" value={timezone} onChange={(event) => setTimezone(event.target.value)} maxLength={80} required /></label>
       </details>
-      <Button type="submit">{t('save')}</Button>
+      <div className="actions">
+        <Button type="submit">{t('save')}</Button>
+        <Button type="submit" value="again" variant="secondary">{t('saveAndAdd')}</Button>
+      </div>
     </form>}
     {entries.error ? <p className="error" role="alert">{t(entries.error)}</p> :
       !entries.data ? <p role="status">{t('loading')}</p> :
@@ -59,9 +70,14 @@ export function Reminders({ patient, locale, t, revision, run }: ViewProps) {
           <strong>{item.medication_name} · {item.local_time.slice(0, 5)}</strong>
           <small>{item.days === 127 ? t('daily') : days.filter((_, index) => item.days & (1 << index)).join(', ')} · {item.timezone}</small>
         </div></div>
-        {patient.can_manage && <Button variant="ghost" onClick={() => void run(async () => {
+        {patient.can_manage && <div className="record-actions">
+          <Button variant="secondary" onClick={() => {
+            setName(item.medication_name); setTimezone(item.timezone); setAdding(true)
+          }}>{t('addTime')}</Button>
+          <Button variant="ghost" onClick={() => void run(async () => {
           await api(`/schedules/${item.id}`, json('DELETE'))
-        })}>{t('deactivate')}</Button>}
+          })}>{t('deactivate')}</Button>
+        </div>}
       </li>)}</ul>}
     <div className="actions">
       {after && <Button variant="ghost" onClick={() => setAfter(undefined)}>{t('activeReminders')}</Button>}

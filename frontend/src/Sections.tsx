@@ -106,11 +106,16 @@ export function FamilyView({ patient, revision, t, run, onAccepted }: {
     {path && <Card className="form-card"><h2>{t('invite')}</h2><form className="stack-form" onSubmit={(event) => {
       const { form, data } = onForm(event)
       void run(async () => {
-        const result = await api<{ code: string }>(`/patients/${patient!.id}/invites`, json('POST', { notify: data.has('notify') }))
+        const telegramId = String(data.get('telegram_id')).trim()
+        const result = await api<{ code: string }>(`/patients/${patient!.id}/invites`, json('POST', {
+          notify: data.has('notify'), ...(telegramId ? { telegram_id: Number(telegramId) } : {}),
+        }))
         form.reset(); setCode(result.code); setCopied(false)
       })
     }}>
       <label className="checkbox"><input name="consent" type="checkbox" required />{t('inviteConsent')}</label>
+      <label>Telegram ID<Input name="telegram_id" inputMode="numeric" pattern="[1-9][0-9]{0,15}" maxLength={16} /></label>
+      <small>{t('inviteTelegramId')}</small>
       <label className="checkbox"><input name="notify" type="checkbox" defaultChecked />{t('inviteNotify')}</label>
       <Button type="submit">{t('invite')}</Button>
     </form>{code && <div className="notice stack-form">

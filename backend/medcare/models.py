@@ -68,6 +68,7 @@ class FamilyInvite(Base):
     patient_id: Mapped[UUID] = mapped_column(ForeignKey("patients.id"), index=True)
     expires_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), index=True)
     notify: Mapped[bool] = mapped_column()
+    telegram_id: Mapped[int | None] = mapped_column(BigInteger)
 
 
 class FamilyGrant(Base):

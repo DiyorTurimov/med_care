@@ -247,7 +247,8 @@ async def test_telegram_menu_daily_schedules_and_multiple_recipients(database):
             ("Третье", "07:00 14:00 20:00"),
         ]:
             await chat(schedule_profile, callback=True)
-            await chat(f"{name} | {times}")
+            await chat(name)
+            await chat(times)
 
         picker = await chat(reminders, callback=True)
         listing = await chat(action(picker, "Тестовый профиль"), callback=True)
@@ -260,30 +261,40 @@ async def test_telegram_menu_daily_schedules_and_multiple_recipients(database):
         family_picker = await chat(action(menu, "Близкие"), callback=True)
         family = await chat(action(family_picker, "Тестовый профиль"), callback=True)
         for account in (5102, 5103):
-            invite = await chat(action(family, "Создать приглашение"), callback=True)
+            assert str(account) in (await chat("/id", account=account)).text
+            await chat(action(family, "Пригласить по Telegram ID"), callback=True)
+            invite = await chat(str(account))
             assert not invite.protect_content
-            assert (
-                "Подключён профиль"
-                in (await chat(invite.text.splitlines()[-1], account=account)).text
-            )
+            command = invite.text.splitlines()[-1]
+            assert "недоступно" in (await chat(command, account=5104)).text
+            assert "Подключён профиль" in (await chat(command, account=account)).text
 
         now = datetime.now(UTC)
         async with sessions.begin() as db:
             schedules = (await db.scalars(select(Schedule).order_by(Schedule.local_time))).all()
             assert len(schedules) == 6
             schedules[0].next_due_at = now
+            schedules[1].next_due_at = now
             await db.flush()
-            assert await materialize(db, now) == 1
+            assert await materialize(db, now) == 2
 
         deliveries = []
-        for _ in range(3):
+        for _ in range(6):
             async with sessions.begin() as db:
                 deliveries.append(await claim(db, now))
         assert {item.chat_id for item in deliveries} == {5101, 5102, 5103}
         assert {item.available_at for item in deliveries} == {now}
+        for account in (5101, 5102, 5103):
+            messages = [item for item in deliveries if item.chat_id == account]
+            assert len(messages) == 2
+            assert len({item.event_id for item in messages}) == 2
+            assert {delivery_message(item, ORIGIN)[0].splitlines()[0] for item in messages} == {
+                "Первое",
+                "Третье",
+            }
         relative = next(item for item in deliveries if item.chat_id == 5102)
         body, markup = delivery_message(relative, ORIGIN)
-        assert relative.medication is None and "Тестовый профиль" not in body
+        assert body.startswith(relative.medication) and "Тестовый профиль" not in body
         who = markup.inline_keyboard[0][0].callback_data
         assert "Тестовый профиль" in (await chat(who, account=5102, callback=True)).text
         assert "недоступна" in (await chat(who, account=5104, callback=True)).text
@@ -393,7 +404,7 @@ async def test_scheduler_batch_restart_and_rate_limit(database):
             == 80
         )
         delivery = await claim(db, now)
-        assert delivery.medication is None
+        assert delivery.medication == "Synthetic entry"
 
     async with sessions.begin() as db:
         await finish(db, delivery, DeliveryResult("retry", retry_after=45), now)
@@ -461,7 +472,7 @@ async def test_fastapi_lifespan_runs_polling_and_delivery(database, monkeypatch)
                 await asyncio.sleep(0.05)
         assert len(delivered) == 1
         assert delivered[0].chat_id == 3001
-        assert "Synthetic entry" not in delivered[0].text
+        assert delivered[0].text.startswith("Synthetic entry\n")
         async with sessions.begin() as db:
             assert await db.scalar(select(Outbox.status).where(Outbox.kind == "initial")) == "sent"
 

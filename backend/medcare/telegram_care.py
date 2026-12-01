@@ -151,6 +151,7 @@ async def family_page(db, user, patient_id):
             [page_button(f"Отключить доступ №{index}", "revoke", patient_id, member["user_id"])]
         )
     rows.append([button("Создать приглашение", "invite", patient_id)])
+    rows.append([button("Пригласить по Telegram ID", "invite_id", patient_id)])
     return "\n".join(
         [f"Близкие · {patient.name}", *(lines or ["Близкие пока не подключены."])]
     ), rows
@@ -171,7 +172,7 @@ def build_care_router(sessions, open_web):
             "В «Напоминаниях» видно расписание, а в «Истории приёмов» можно проверить "
             "и подтвердить приём. Чтобы настроить график, выберите «Добавить расписание». "
             "Подключить получателей можно в разделе «Близкие».\n\n"
-            "/signin — код входа в браузере.",
+            "/id — ваш Telegram ID. /signin — код входа в браузере.",
             [*menu(), [open_web(user.locale)]],
         )
 
@@ -188,6 +189,10 @@ def build_care_router(sessions, open_web):
             return
         await state.clear()
         await reply(message, f"Подключён профиль «{profile.name}».", menu())
+
+    @router.message(Command("id"))
+    async def show_id(message: Message) -> None:
+        await reply(message, f"Ваш Telegram ID: {message.from_user.id}")
 
     @router.callback_query(F.data.startswith("care:"))
     async def action(callback: CallbackQuery, state: FSMContext) -> None:
@@ -225,21 +230,26 @@ def build_care_router(sessions, open_web):
                     elif action == "schedule":
                         patient = await care.owned_patient(db, resource, user)
                         body = (
-                            f"График для «{patient.name}». Введите название и 1–3 времени "
-                            "через пробел.\n\nПример: Лекарство | 08:00 14:00 20:00\n"
-                            f"Часовой пояс по умолчанию — {TIMEZONE}. Другой можно дописать "
-                            "через |, например Europe/Moscow. Для отмены используйте /cancel."
+                            f"Введите название лекарства для профиля «{patient.name}». "
+                            "Для отмены используйте /cancel."
                         )
                         await state.set_data({"patient_id": str(resource)})
                         await state.set_state("care_schedule")
                     elif action == "family":
                         body, rows = await family_page(db, user, resource)
+                    elif action == "invite_id":
+                        await care.owned_patient(db, resource, user)
+                        await state.set_data({"patient_id": str(resource)})
+                        await state.set_state("care_invite_id")
+                        body = (
+                            "Введите Telegram ID близкого. Он может узнать его командой /id у бота."
+                        )
                     elif action == "invite":
                         invite = await care.new_invite(resource, InviteInput(notify=True), user, db)
                         body = (
                             "Перешлите это сообщение одному близкому. Приглашение одноразовое "
                             "и действует 12 часов. Для каждого близкого создайте отдельное.\n\n"
-                            "Чтобы принять доступ к расписанию и получать напоминания, "
+                            "Чтобы принять доступ к расписанию и получать напоминания с названиями лекарств, "
                             "отправьте боту команду ниже. В конце можно дописать своё имя.\n\n"
                             f"/join {invite['code']}"
                         )
@@ -272,27 +282,65 @@ def build_care_router(sessions, open_web):
         for offset in range(0, max(len(rows), 1), 90):
             await reply(message, body, rows[offset : offset + 90], share=share)
 
-    @router.message(StateFilter("care_profile", "care_schedule"), F.text, ~F.text.startswith("/"))
+    @router.message(
+        StateFilter("care_profile", "care_schedule", "care_times", "care_invite_id"),
+        F.text,
+        ~F.text.startswith("/"),
+    )
     async def save(message: Message, state: FSMContext) -> None:
         mode = await state.get_state()
+        share = False
         try:
+            if mode == "care_schedule" and "|" not in message.text:
+                medication = MedicationInput(name=message.text)
+                await state.update_data(medication=medication.name)
+                await state.set_state("care_times")
+                await reply(
+                    message,
+                    f"Во сколько напоминать о «{medication.name}»? Введите от 1 до 3 "
+                    "времён через пробел, например 08:00 14:00 20:00.\n"
+                    f"По умолчанию — {TIMEZONE}. Другой пояс можно добавить через |.",
+                )
+                return
             async with sessions.begin() as db:
                 user = await get_or_register_user(db, message.from_user.id)
                 if mode == "care_profile":
                     profile = await care.add_patient(PatientInput(name=message.text), user, db)
                     body = f"Профиль «{profile.name}» создан."
-                else:
-                    medication, slots = schedule_input(message.text)
+                elif mode == "care_invite_id":
                     patient_id = UUID((await state.get_data())["patient_id"])
+                    invite = await care.new_invite(
+                        patient_id,
+                        InviteInput(notify=True, telegram_id=int(message.text.strip())),
+                        user,
+                        db,
+                    )
+                    body = (
+                        "Перешлите близкому приглашение. Код привязан к его Telegram ID "
+                        "и действует 12 часов. Команда подтверждает доступ и получение "
+                        "напоминаний с названиями лекарств.\n\n"
+                        f"/join {invite['code']}"
+                    )
+                    share = True
+                else:
+                    data = await state.get_data()
+                    raw = (
+                        f"{data['medication']} | {message.text}"
+                        if mode == "care_times"
+                        else message.text
+                    )
+                    medication, slots = schedule_input(raw)
+                    patient_id = UUID(data["patient_id"])
                     await care.add_daily_schedule(db, user, patient_id, medication, slots)
                     times = ", ".join(f"{slot.local_time:%H:%M}" for slot in slots)
                     body = f"{medication.name} · ежедневно в {times} ({slots[0].timezone})."
         except (ValueError, ValidationError):
-            hint = (
-                "Введите имя длиной от 1 до 100 символов."
-                if mode == "care_profile"
-                else "Введите по образцу: Лекарство | 08:00 20:00."
-            )
+            hint = {
+                "care_profile": "Введите имя длиной от 1 до 100 символов.",
+                "care_schedule": "Введите название лекарства или строку вида Лекарство | 08:00 20:00.",
+                "care_times": "Введите от 1 до 3 разных времён, например 08:00 20:00.",
+                "care_invite_id": "Введите числовой Telegram ID, который близкий получил командой /id.",
+            }[mode]
             await reply(message, hint)
             return
         except HTTPException as exc:
@@ -303,6 +351,6 @@ def build_care_router(sessions, open_web):
                 else "Профиль недоступен."
             )
         await state.clear()
-        await reply(message, body, menu())
+        await reply(message, body, () if share else menu(), share=share)
 
     return router

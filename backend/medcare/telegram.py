@@ -87,7 +87,7 @@ def delivery_message(delivery: Delivery, web_origin: str) -> tuple[str, InlineKe
     labels = strings(delivery.locale)
     message = labels[delivery.kind]
     if delivery.medication:
-        message += f"\n\n{labels['details']}\n{delivery.medication}"
+        message = f"{delivery.medication}\n\n{message}"
     buttons = [[open_button(labels, web_origin)]]
     if delivery.kind == "family":
         buttons.insert(0, [button(labels["who"], "who", delivery.event_id)])

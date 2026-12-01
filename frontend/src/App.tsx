@@ -75,8 +75,6 @@ function SettingsView({ t, prefs, onSave }: { t: Translate; prefs: Preferences; 
   const [value, setValue] = useState(prefs)
   return <Card className="form-card">
     <h2>{t('settings')}</h2>
-    <label className="checkbox"><input type="checkbox" checked={value.private_notices} onChange={(event) => setValue({ ...value, private_notices: event.target.checked })} />
-      <span><strong>{t('private')}</strong><small>{t('privateHelp')}</small></span></label>
     <label className="checkbox"><input type="checkbox" checked={value.senior_mode} onChange={(event) => setValue({ ...value, senior_mode: event.target.checked })} />
       <span><strong>{t('senior')}</strong></span></label>
     <Button onClick={() => onSave(value)}>{t('save')}</Button>
@@ -201,7 +199,6 @@ export function App() {
         </button>)}
       </nav>
       <div className="sidebar-bottom">
-        {prefs.private_notices && <div className="privacy-chip"><ShieldCheck size={17} /> {t('privacy')}</div>}
         <button type="button" className="nav-item" disabled={busy} onClick={() => void run(async () => {
           await api('/auth/logout', json('POST'))
           setPrefs(null); setProfiles([]); setPatientId(''); setTab('overview')

@@ -54,9 +54,12 @@ describe('MedCare web', () => {
     main.getAllByLabelText(/^Местное время [1-3]$/).forEach((input, index) => {
       fireEvent.change(input, { target: { value: times[index] } })
     })
-    fireEvent.click(main.getByRole('button', { name: 'Сохранить' }))
+    fireEvent.click(main.getByRole('button', { name: 'Сохранить и добавить ещё' }))
     expect(await main.findByText('Тестовое лекарство · 20:00')).toBeTruthy()
+    expect(main.getByLabelText<HTMLInputElement>('Название лекарства').value).toBe('')
     expect(posted[0]?.body).toMatchObject({ name: 'Тестовое лекарство', times })
+    fireEvent.click(main.getAllByRole('button', { name: 'Добавить время' })[0])
+    expect(main.getByLabelText<HTMLInputElement>('Название лекарства').value).toBe('Тестовое лекарство')
 
     const nav = within(screen.getByRole('navigation'))
     fireEvent.click(nav.getByRole('button', { name: 'История приёмов' }))
@@ -65,10 +68,13 @@ describe('MedCare web', () => {
     expect(await main.findAllByText('Получает уведомления в Telegram')).toHaveLength(2)
     for (const code of ['1', '2']) {
       fireEvent.click(main.getByRole('checkbox', { name: /Я подтверждаю согласие/ }))
+      fireEvent.change(main.getByLabelText('Telegram ID'), { target: { value: `510${code}` } })
       fireEvent.click(main.getByRole('button', { name: 'Создать приглашение' }))
       expect(await main.findByDisplayValue(code.repeat(43))).toBeTruthy()
     }
-    expect(posted.slice(1).map(({ body }) => body)).toEqual([{ notify: true }, { notify: true }])
+    expect(posted.slice(1).map(({ body }) => body)).toEqual([
+      { notify: true, telegram_id: 5101 }, { notify: true, telegram_id: 5102 },
+    ])
   })
 
   it('uses a one-time browser code and navigates to authenticated care', async () => {

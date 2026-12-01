@@ -20,17 +20,18 @@ from aiogram.types import (
     ErrorEvent,
     InlineKeyboardButton,
     InlineKeyboardMarkup,
+    MenuButtonWebApp,
     Message,
     WebAppInfo,
 )
 from sqlalchemy import delete, select, text
 from sqlalchemy.ext.asyncio import AsyncEngine, async_sessionmaker
 
-from medcare.access import confirm_dose, get_or_register_user
-from medcare.models import BrowserProof, User
-from medcare.scheduler import VALID_FOR, Delivery, DeliveryResult, scheduler_loop
+from medcare.access import confirm_dose, patient_access, register_private_chat
+from medcare.models import BrowserProof, DoseEvent, Patient, User
+from medcare.scheduler import VALID_FOR, Delivery, DeliveryResult, scheduler_loop, snooze
 from medcare.security import digest, opaque_token
-from medcare.telegram_care import build_care_router, button
+from medcare.telegram_care import build_care_router
 
 LOG = logging.getLogger("medcare.telegram")
 LOCK_ID = 64460265013653781
@@ -85,21 +86,26 @@ def open_button(labels, web_origin: str) -> InlineKeyboardButton:
 
 def delivery_message(delivery: Delivery, web_origin: str) -> tuple[str, InlineKeyboardMarkup]:
     labels = strings(delivery.locale)
-    message = labels[delivery.kind]
+    message = labels["repeat" if delivery.kind.startswith("repeat") else delivery.kind]
+    if delivery.patient:
+        message = f"{delivery.patient} · {delivery.local_clock}\n{message}"
     if delivery.medication:
         message = f"{delivery.medication}\n\n{message}"
+    if delivery.details:
+        message += f"\n\n{delivery.details}"
     buttons = [[open_button(labels, web_origin)]]
-    if delivery.kind == "family":
-        buttons.insert(0, [button(labels["who"], "who", delivery.event_id)])
-    else:
-        buttons.insert(
-            0,
-            [
-                InlineKeyboardButton(
-                    text=labels["confirm"], callback_data=f"take:{delivery.event_id}"
-                )
-            ],
-        )
+    buttons.insert(
+        0, [InlineKeyboardButton(text=labels["confirm"], callback_data=f"take:{delivery.event_id}")]
+    )
+    buttons.insert(
+        1,
+        [
+            InlineKeyboardButton(
+                text="Напомнить позже", callback_data=f"later:{delivery.event_id}"
+            ),
+            InlineKeyboardButton(text="Не принято", callback_data=f"miss:{delivery.event_id}"),
+        ],
+    )
     return message, InlineKeyboardMarkup(inline_keyboard=buttons)
 
 
@@ -110,7 +116,7 @@ async def send_delivery(bot: Bot, delivery: Delivery, web_origin: str) -> Delive
     message, markup = delivery_message(delivery, web_origin)
     try:
         async with asyncio.timeout(min(8, remaining)):
-            await bot.send_message(
+            sent = await bot.send_message(
                 delivery.chat_id, message, reply_markup=markup, protect_content=True
             )
     except TelegramRetryAfter as exc:
@@ -124,7 +130,33 @@ async def send_delivery(bot: Bot, delivery: Delivery, web_origin: str) -> Delive
         return DeliveryResult("uncertain")
     except TelegramAPIError:
         return DeliveryResult("failed")
-    return DeliveryResult("sent")
+    return DeliveryResult("sent", message_id=getattr(sent, "message_id", None))
+
+
+async def edit_delivery(
+    bot, chat_id, message_id, status, medication, actual_at, confirmed_name, patient, due
+):
+    label = {
+        "TAKEN": "Принято",
+        "MISSED": "Пропущено",
+        "NEEDS_REVIEW": "Требует проверки",
+        "CANCELLED": "Отменено",
+    }.get(status, status)
+    details = [label, medication, patient, f"Назначено: {due.isoformat(timespec='minutes')}"]
+    if actual_at:
+        details.append(actual_at.isoformat(timespec="minutes"))
+    if confirmed_name:
+        details.append(f"Подтвердил(а): {confirmed_name}")
+    try:
+        async with asyncio.timeout(3):
+            await bot.edit_message_text(
+                "\n".join(filter(None, details)), chat_id=chat_id, message_id=message_id
+            )
+    except (TimeoutError, TelegramRetryAfter, TelegramNetworkError, TelegramServerError):
+        return False
+    except TelegramAPIError:
+        pass
+    return True
 
 
 def build_dispatcher(sessions: async_sessionmaker, web_origin: str) -> Dispatcher:
@@ -138,7 +170,13 @@ def build_dispatcher(sessions: async_sessionmaker, web_origin: str) -> Dispatche
             return
         code = opaque_token()
         async with sessions.begin() as db:
-            user = await get_or_register_user(db, message.from_user.id)
+            user = await register_private_chat(
+                db,
+                message.from_user.id,
+                message.chat.id,
+                message.from_user.full_name,
+                message.from_user.username,
+            )
             # Serialize replacing the previous code when another login code is requested.
             await db.scalar(select(User.id).where(User.id == user.id).with_for_update())
             await db.execute(delete(BrowserProof).where(BrowserProof.user_id == user.id))
@@ -151,18 +189,54 @@ def build_dispatcher(sessions: async_sessionmaker, web_origin: str) -> Dispatche
             )
         await message.answer(f"{strings(user.locale)['browser']}\n\n{code}", protect_content=True)
 
-    @router.callback_query(F.data.startswith("take:"))
+    @router.callback_query(F.data.regexp(r"^(take|taken|miss|missed|later):"))
     async def take(callback: CallbackQuery) -> None:
+        action, _, raw_id = callback.data.partition(":")
         try:
-            event_id = UUID(callback.data.removeprefix("take:"))
+            event_id = UUID(raw_id)
         except ValueError:
             await callback.answer(strings("ru")["unavailable"])
             return
         async with sessions.begin() as db:
             user = await db.scalar(select(User).where(User.telegram_id == callback.from_user.id))
-            event = await confirm_dose(db, event_id, user.id) if user is not None else None
+            event = None
+            if user is not None and action in {"taken", "missed"}:
+                event = await confirm_dose(
+                    db, event_id, user.id, status="TAKEN" if action == "taken" else "MISSED"
+                )
+            elif user is not None:
+                event = await db.scalar(
+                    select(DoseEvent)
+                    .join(Patient)
+                    .where(DoseEvent.id == event_id, patient_access(user.id))
+                )
+                if action == "later" and event is not None:
+                    event = event if await snooze(db, event, user.id) else None
         labels = strings(user.locale if user is not None else "ru")
-        await callback.answer(labels["confirmed" if event is not None else "unavailable"])
+        if event is None:
+            await callback.answer(labels["unavailable"])
+        elif action in {"take", "miss"} and event.status in {"PENDING", "NEEDS_REVIEW"}:
+            await callback.answer()
+            await callback.message.answer(
+                "Вы убедились, что лекарство принято?"
+                if action == "take"
+                else "Вы убедились, что приём пропущен?",
+                protect_content=True,
+                reply_markup=InlineKeyboardMarkup(
+                    inline_keyboard=[
+                        [
+                            InlineKeyboardButton(
+                                text="Да, подтверждаю",
+                                callback_data=f"{'taken' if action == 'take' else 'missed'}:{event.id}",
+                            )
+                        ]
+                    ]
+                ),
+            )
+        else:
+            await callback.answer(
+                "Напоминание запланировано." if action == "later" else f"Статус: {event.status}"
+            )
 
     @router.errors()
     async def handle_error(event: ErrorEvent) -> bool:
@@ -211,6 +285,17 @@ async def supervise_worker(
                     )
                     if owned:
                         try:
+                            try:
+                                await bot.set_chat_menu_button(
+                                    menu_button=MenuButtonWebApp(
+                                        text="Открыть приложение",
+                                        web_app=WebAppInfo(url=web_origin),
+                                    )
+                                )
+                            except TelegramAPIError as exc:
+                                LOG.warning(
+                                    "telegram_menu_failed error_class=%s", type(exc).__name__
+                                )
                             async with asyncio.TaskGroup() as tasks:
                                 tasks.create_task(poll())
                                 tasks.create_task(
@@ -220,6 +305,7 @@ async def supervise_worker(
                                         lambda instant: setattr(
                                             state, "scheduler_heartbeat", instant
                                         ),
+                                        lambda *args: edit_delivery(bot, *args),
                                     )
                                 )
                                 while True:

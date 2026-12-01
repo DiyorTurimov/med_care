@@ -127,6 +127,15 @@ async def telegram_login(
     await start_session(db, request, response, user, previous_token)
 
 
+@auth.post("/development", status_code=204, include_in_schema=False)
+async def development_login(request: Request, response: Response, db: Database) -> None:
+    if not request.app.state.settings.dev_login:
+        raise HTTPException(404, "Resource unavailable")
+    check_login_limit(request)
+    user = await get_or_register_user(db, 903000001)
+    await start_session(db, request, response, user, None)
+
+
 @auth.post("/browser", status_code=204)
 async def browser_login(
     data: BrowserLogin,

@@ -1,7 +1,7 @@
 from typing import Literal
 from urllib.parse import urlsplit
 
-from pydantic import SecretStr, field_validator
+from pydantic import Field, SecretStr, field_validator
 from pydantic_settings import BaseSettings, SettingsConfigDict
 from sqlalchemy.engine import make_url
 from sqlalchemy.exc import ArgumentError
@@ -23,9 +23,11 @@ class Settings(BaseSettings):
     database_url: SecretStr
     web_origin: str
     bot_token: SecretStr | None = None
+    bot_username: str | None = Field(default=None, pattern=r"^[A-Za-z][A-Za-z0-9_]{4,31}$")
     ai_api_key: SecretStr | None = None
     ai_model: str = "gpt-4.1-mini"
     run_worker: bool = True
+    dev_login: bool = False
     cookie_secure: bool = True
     environment: Literal["production", "development"] = "production"
 
@@ -47,6 +49,13 @@ class Settings(BaseSettings):
 
     def validate_runtime(self) -> None:
         url = postgres_url(self.database_url.get_secret_value())
+        if self.dev_login and (
+            self.environment != "development"
+            or self.run_worker
+            or urlsplit(self.web_origin).hostname not in {"localhost", "127.0.0.1", "::1"}
+            or url.host not in {"localhost", "127.0.0.1", "::1"}
+        ):
+            raise ValueError("Dev sign-in requires local development with Telegram worker disabled")
         if self.environment == "production" and (
             url.database != "medcare_db" or url.username != "medcare_user"
         ):

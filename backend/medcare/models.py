@@ -1,4 +1,4 @@
-from datetime import datetime, time
+from datetime import date, datetime, time
 from uuid import UUID, uuid4
 
 from sqlalchemy import (
@@ -13,6 +13,7 @@ from sqlalchemy import (
     func,
     text,
 )
+from sqlalchemy.dialects.postgresql import JSONB
 from sqlalchemy.orm import DeclarativeBase, Mapped, mapped_column
 
 
@@ -28,6 +29,12 @@ class User(Base):
     private_notices: Mapped[bool] = mapped_column(default=True, server_default=text("true"))
     locale: Mapped[str] = mapped_column(String(8), default="ru")
     senior_mode: Mapped[bool] = mapped_column(default=False)
+    chat_id: Mapped[int | None] = mapped_column(BigInteger)
+    telegram_name: Mapped[str | None] = mapped_column(String(120))
+    username: Mapped[str | None] = mapped_column(String(64))
+    timezone: Mapped[str] = mapped_column(String(80), server_default="Asia/Tashkent")
+    theme: Mapped[str] = mapped_column(String(10), server_default="system")
+    notification_rules: Mapped[dict] = mapped_column(JSONB, server_default=text("'{}'::jsonb"))
 
 
 class Session(Base):
@@ -59,6 +66,10 @@ class Patient(Base):
     id: Mapped[UUID] = mapped_column(primary_key=True, default=uuid4)
     owner_id: Mapped[UUID] = mapped_column(ForeignKey("users.id"), index=True)
     name: Mapped[str] = mapped_column(String(100))
+    avatar: Mapped[str | None] = mapped_column(String(12))
+    archived_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True))
+    photo: Mapped[bytes | None] = mapped_column(LargeBinary, deferred=True)
+    sharing_allowed: Mapped[bool] = mapped_column(server_default=text("true"))
 
 
 class FamilyInvite(Base):
@@ -69,6 +80,7 @@ class FamilyInvite(Base):
     expires_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), index=True)
     notify: Mapped[bool] = mapped_column()
     telegram_id: Mapped[int | None] = mapped_column(BigInteger)
+    role: Mapped[str] = mapped_column(String(10), server_default="MEMBER")
 
 
 class FamilyGrant(Base):
@@ -79,6 +91,9 @@ class FamilyGrant(Base):
     notify: Mapped[bool] = mapped_column()
     display_name: Mapped[str | None] = mapped_column(String(100))
     revoked_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True))
+    role: Mapped[str] = mapped_column(String(10), server_default="MEMBER")
+    connected_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True))
+    rules: Mapped[dict] = mapped_column(JSONB, server_default=text("'{}'::jsonb"))
 
 
 class Medication(Base):
@@ -88,6 +103,13 @@ class Medication(Base):
     patient_id: Mapped[UUID] = mapped_column(ForeignKey("patients.id"), index=True)
     name: Mapped[str] = mapped_column(String(120))
     stock: Mapped[int | None] = mapped_column()
+    dosage: Mapped[str | None] = mapped_column(String(60))
+    unit: Mapped[str | None] = mapped_column(String(40))
+    food: Mapped[str | None] = mapped_column(String(120))
+    comment: Mapped[str | None] = mapped_column(String(300))
+    active: Mapped[bool] = mapped_column(server_default=text("true"))
+    archived_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True))
+    photo: Mapped[bytes | None] = mapped_column(LargeBinary, deferred=True)
     __table_args__ = (CheckConstraint("stock >= 0", name="ck_medications_stock"),)
 
 
@@ -111,6 +133,10 @@ class Schedule(Base):
     history_from: Mapped[datetime | None] = mapped_column(DateTime(timezone=True))
     history_through: Mapped[datetime | None] = mapped_column(DateTime(timezone=True))
     repeat: Mapped[bool] = mapped_column()
+    starts_on: Mapped[date | None]
+    ends_on: Mapped[date | None]
+    repeat_minutes: Mapped[int] = mapped_column(server_default="30")
+    repeat_count: Mapped[int] = mapped_column(server_default="1")
     active: Mapped[bool] = mapped_column(default=True, server_default=text("true"))
     __table_args__ = (
         CheckConstraint("days BETWEEN 1 AND 127", name="ck_schedules_days"),
@@ -131,6 +157,12 @@ class DoseEvent(Base):
     patient_id: Mapped[UUID] = mapped_column(ForeignKey("patients.id"))
     due_at: Mapped[datetime] = mapped_column(DateTime(timezone=True))
     taken_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True))
+    status: Mapped[str] = mapped_column(String(16), server_default="PENDING")
+    confirmed_by: Mapped[UUID | None] = mapped_column(ForeignKey("users.id"))
+    actual_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True))
+    medication_name: Mapped[str | None] = mapped_column(String(120))
+    notification_details: Mapped[str | None] = mapped_column(String(600))
+    comment: Mapped[str | None] = mapped_column(String(300))
     __table_args__ = (
         UniqueConstraint("schedule_id", "due_at"),
         Index("ix_dose_events_patient_due", "patient_id", "due_at", "id"),
@@ -150,9 +182,14 @@ class Outbox(Base):
     attempts: Mapped[int] = mapped_column(default=0)
     claimed_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True))
     sent_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True))
+    chat_id: Mapped[int | None] = mapped_column(BigInteger)
+    message_id: Mapped[int | None] = mapped_column(BigInteger)
+    message_dirty: Mapped[bool] = mapped_column(server_default=text("false"))
     __table_args__ = (
         UniqueConstraint("event_id", "recipient_id", "kind"),
-        CheckConstraint("kind IN ('initial', 'repeat', 'family')", name="ck_outbox_kind"),
+        CheckConstraint(
+            "kind IN ('initial', 'repeat', 'repeat2', 'repeat3', 'family')", name="ck_outbox_kind"
+        ),
         CheckConstraint(
             "status IN ('pending', 'sending', 'sent', 'failed', 'uncertain', 'cancelled', 'expired')",
             name="ck_outbox_status",

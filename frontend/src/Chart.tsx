@@ -3,7 +3,10 @@ import type { Analytics } from './api'
 import type { Translate } from './i18n'
 
 export default function Chart({ data, t }: { data: Analytics; t: Translate }) {
-  const points = [{ value: data.confirmed, fill: '#24856b' }, { value: data.unconfirmed, fill: '#d6e7df' }]
+  const points = [
+    { value: data.confirmed, fill: '#24856b' }, { value: data.unconfirmed, fill: '#d6e7df' },
+    { value: data.missed ?? 0, fill: '#d95050' }, { value: data.cancelled ?? 0, fill: '#818d86' },
+  ]
   const percent = Math.round(data.confirmed * 100 / data.recorded)
   return <div className="chart" role="img" aria-label={`${t('confirmed')} ${percent}%`}>
     <ResponsiveContainer width="100%" height={164}>

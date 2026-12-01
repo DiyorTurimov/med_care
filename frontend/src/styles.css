@@ -1,6 +1,13 @@
 @import "tailwindcss";
 
 :root {
+  --family-primary: #247d61;
+  --family-background: #f7f9f8;
+  --family-warning: #e8a23d;
+  --family-error: #d95050;
+}
+
+:root {
   font-family: "Inter", "Segoe UI", system-ui, sans-serif;
   color: #172d27;
   background: #f3f7f5;
@@ -170,3 +177,51 @@ label { font-weight: 580; display: grid; gap: .36rem; min-width: 0; }
   .toolbar > label { max-width: min(37vw, 12rem); }
 }
 @media (prefers-reduced-motion: reduce) { *, *::before, *::after { transition: none !important; } }
+
+/* The bottom bar stays inside Telegram's content safe area. */
+body { background: var(--family-background); color: var(--text); }
+.button-primary { background: var(--family-primary); }
+.dashboard-hero { background: #185941; }
+.workspace-body { padding-bottom: calc(6rem + max(env(safe-area-inset-bottom), var(--tg-content-safe-area-inset-bottom, 0px))); }
+.bottom-nav {
+  position: fixed; z-index: 20; inset: auto 0 0; display: grid; grid-template-columns: repeat(4,minmax(0,1fr));
+  color: var(--text); background: var(--panel); border-top: 1px solid var(--line);
+  padding: .25rem .35rem max(.25rem,env(safe-area-inset-bottom),var(--tg-content-safe-area-inset-bottom,0px));
+}
+.bottom-nav button { display: grid; gap: .2rem; place-items: center; align-content: center; min-height: 3rem; border-radius: .7rem; font-size: .75rem; line-height: 1.1; }
+.bottom-nav button[aria-current] { color: var(--text); background: var(--soft); font-weight: 700; }
+.topbar { padding-top: max(.6rem,env(safe-area-inset-top),var(--tg-content-safe-area-inset-top,0px)); }
+.course-toolbar, .time-chips { display: flex; flex-wrap: wrap; align-items: center; gap: .5rem; }
+.course-toolbar .input { flex: 1 1 12rem; min-width: 0; }
+.time-chips { padding-block: .6rem; }
+.time-chips span { padding: .3rem .65rem; border-radius: .5rem; background: var(--soft); font-weight: 650; font-variant-numeric: tabular-nums; }
+.intake-ring { flex: 0 0 auto; width: clamp(4.2rem,18vw,7rem); aspect-ratio: 1; display: grid; place-items: center; border-radius: 50%; }
+.intake-ring span { display: grid; place-items: center; width: 81%; height: 81%; border-radius: 50%; background: #185941; color: #fff; font-weight: 700; }
+.avatar-photo { width: 2.8rem; height: 2.8rem; object-fit: cover; border-radius: .78rem; }
+.patient-title { display: flex; align-items: center; gap: .5rem; overflow-wrap: anywhere; }
+.skeleton { min-height: 6rem; border-radius: var(--radius); background: var(--soft); }
+.toast { position: fixed; z-index: 30; inset: auto 1rem calc(5.5rem + env(safe-area-inset-bottom)) auto; display: flex; gap: .5rem; padding: .8rem 1rem; border-radius: .75rem; color: #fff; background: #185941; }
+.history-filters, .schedule-day { padding: .6rem 0; }
+.history-filters summary { min-height: 44px; display: flex; align-items: center; }
+.member-open { flex-wrap: wrap; }
+.member-editor { width: 100%; }
+.interval { display: grid; grid-template-columns: repeat(2,minmax(0,1fr)) auto; gap: .4rem; margin-block: .35rem; }
+:root[data-theme="dark"] {
+  color-scheme: dark; --family-background: #14201b; --panel: #1b2b24; --text: #e7f4ed; --muted: #afc5b9; --line: #374c41; --soft: #283f34;
+}
+:root[data-theme="dark"] :is(.input,.button-secondary,.topbar) { background: var(--panel); color: var(--text); border-color: var(--line); }
+:root[data-theme="dark"] :is(.button-ghost,.notice,.icon-tile,.status) { color: var(--text); background: var(--soft); }
+@media (prefers-color-scheme: dark) {
+  :root[data-theme="system"] { color-scheme: dark; --family-background: #14201b; --panel: #1b2b24; --text: #e7f4ed; --muted: #afc5b9; --line: #374c41; --soft: #283f34; }
+  :root[data-theme="system"] :is(.input,.button-secondary,.topbar) { background: var(--panel); color: var(--text); border-color: var(--line); }
+  :root[data-theme="system"] :is(.button-ghost,.notice,.icon-tile,.status) { color: var(--text); background: var(--soft); }
+}
+@media (min-width: 901px) { .bottom-nav { left: 15.5rem; } }
+@media (max-width: 560px) {
+  .dashboard-hero { align-items: flex-start; padding: 1rem; gap: .65rem; }
+  .dashboard-hero .actions { margin-top: .75rem; }
+  .dashboard-hero .button { padding-inline: .55rem; }
+  .toolbar { min-width: 0; }
+  .toolbar .select-wrap { min-width: 0; }
+  .interval .button { grid-column: 1 / -1; justify-self: start; }
+}

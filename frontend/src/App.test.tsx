@@ -61,11 +61,11 @@ describe('MedCare web', () => {
     fireEvent.click(main.getAllByRole('button', { name: 'Добавить время' })[0])
     expect(main.getByLabelText<HTMLInputElement>('Название лекарства').value).toBe('Тестовое лекарство')
 
-    const nav = within(screen.getByRole('navigation'))
+    const nav = within(screen.getByRole('navigation', { name: 'Меню' }))
     fireEvent.click(nav.getByRole('button', { name: 'История приёмов' }))
     expect(main.getByRole('heading', { name: 'История приёмов', level: 1 })).toBeTruthy()
     fireEvent.click(nav.getByRole('button', { name: 'Семейный доступ' }))
-    expect(await main.findAllByText('Получает уведомления в Telegram')).toHaveLength(2)
+    expect(await main.findAllByText(/Получает уведомления в Telegram/)).toHaveLength(2)
     for (const code of ['1', '2']) {
       fireEvent.click(main.getByRole('checkbox', { name: /Я подтверждаю согласие/ }))
       fireEvent.change(main.getByLabelText('Telegram ID'), { target: { value: `510${code}` } })

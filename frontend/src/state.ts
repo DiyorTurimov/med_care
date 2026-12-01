@@ -17,9 +17,9 @@ export function useResource<T>(path: string | null, revision: number) {
   useEffect(() => {
     if (!path) return
     const controller = new AbortController()
-    setState({ path })
+    setState((previous) => previous.path === path ? previous : { path })
     api<T>(path, { signal: controller.signal }).then(
-      (data) => setState({ path, data }),
+      (data) => { if (!controller.signal.aborted) setState({ path, data }) },
       (error) => { if (!controller.signal.aborted) setState({ path, error: errorLabel(error) }) },
     )
     return () => controller.abort()

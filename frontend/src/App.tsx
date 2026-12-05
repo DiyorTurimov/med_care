@@ -324,13 +324,12 @@ export function App() {
               </> : <Button variant="ghost" onClick={() => setLeaving(true)}>{t('leaveProfile')}</Button>}
             </Card> : null}
           </>}
-          {activeTab === 'family' && <FamilyView {...{ patient, t, locale, run, revision }} onAccepted={loadProfiles} />}
+          {activeTab === 'family' && <FamilyView {...{ patient, t, locale, run, revision }} />}
           {activeTab === 'assistant' && <Assistant t={t} run={run} />}
           {!patient && !['family', 'settings', 'assistant'].includes(activeTab) && <Card className="empty-state">
             <div className="icon-tile"><Users size={25} /></div>
             <p>{t('emptyProfile')}</p>
-            <div className="actions"><Button onClick={() => setAdding(true)}><Plus size={17} />{t('addProfile')}</Button>
-              <Button variant="secondary" onClick={() => setTab('family')}>{t('accept')}</Button></div>
+            <Button onClick={() => setAdding(true)}><Plus size={17} />{t('addProfile')}</Button>
           </Card>}
           {view && activeTab === 'overview' && <Dashboard {...view} onHistory={() => setTab('doses')} onReminders={() => setTab('reminders')} onFamily={() => setTab('family')} onAdd={() => { setQuickAdd(true); setTab('medications') }} />}
           {view && activeTab === 'reminders' && <Reminders {...view} />}

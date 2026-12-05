@@ -66,6 +66,10 @@ class SharingInput(Input):
     allowed: bool
 
 
+class ReminderRecipientInput(Input):
+    telegram_id: Annotated[int, Field(gt=0, le=2**52 - 1)]
+
+
 class InviteInput(Input):
     notify: bool = False
     telegram_id: Annotated[int, Field(gt=0, le=2**52 - 1)] | None = None

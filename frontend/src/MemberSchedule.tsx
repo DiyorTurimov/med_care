@@ -6,7 +6,6 @@ import { Button, Input } from './ui'
 import { wallTime } from './localTime'
 
 const roles = ['ADMIN', 'PATIENT', 'MEMBER', 'HELPER'] as const
-export { roles }
 
 function Windows({ value, set, t }: { value: Window[]; set: (value: Window[]) => void; t: Translate }) {
   return <>
@@ -22,7 +21,7 @@ function Windows({ value, set, t }: { value: Window[]; set: (value: Window[]) =>
 export function MemberSchedule({ member, path, t, locale, run, onClose, owner, personal }: {
   member: Family; path: string; t: Translate; locale: Locale; run: Run; onClose: () => void; owner: boolean; personal?: boolean
 }) {
-  const [role, setRole] = useState<MemberRole>(member.role === 'OWNER' ? 'MEMBER' : member.role ?? 'MEMBER')
+  const [role, setRole] = useState<MemberRole>(member.role === 'OWNER' || member.role === 'RECIPIENT' ? 'MEMBER' : member.role ?? 'MEMBER')
   const [rules, setRules] = useState<Rules>({
     timezone: 'Asia/Tashkent', week: {}, overrides: {}, ...member.rules,
     mode: member.notify ? member.rules?.mode ?? 'ALWAYS' : 'DISABLED',

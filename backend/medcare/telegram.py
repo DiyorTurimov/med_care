@@ -78,13 +78,17 @@ def open_button(labels, web_origin: str) -> InlineKeyboardButton:
     return InlineKeyboardButton(text=labels["open"], web_app=WebAppInfo(url=web_origin))
 
 
-def delivery_message(delivery: Delivery, web_origin: str) -> tuple[str, InlineKeyboardMarkup]:
+def delivery_message(
+    delivery: Delivery, web_origin: str
+) -> tuple[str, InlineKeyboardMarkup | None]:
     labels = strings(delivery.locale)
     message = labels["repeat" if delivery.kind.startswith("repeat") else delivery.kind]
     if delivery.patient:
         message = f"{delivery.patient} · {delivery.local_clock}\n{message}"
     if delivery.medication:
         message = f"{delivery.medication}\n\n{message}"
+    if delivery.reminder_only:
+        return message, None
     if delivery.details:
         message += f"\n\n{delivery.details}"
     buttons = [[open_button(labels, web_origin)]]
@@ -124,7 +128,9 @@ async def send_delivery(bot: Bot, delivery: Delivery, web_origin: str) -> Delive
         return DeliveryResult("uncertain")
     except TelegramAPIError:
         return DeliveryResult("failed")
-    return DeliveryResult("sent", message_id=getattr(sent, "message_id", None))
+    return DeliveryResult(
+        "sent", message_id=None if delivery.reminder_only else getattr(sent, "message_id", None)
+    )
 
 
 async def edit_delivery(

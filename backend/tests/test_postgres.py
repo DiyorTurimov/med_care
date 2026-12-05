@@ -9,11 +9,13 @@ from sqlalchemy import func, select, text, update
 from sqlalchemy.engine import make_url
 from test_core import BOT_TOKEN, init_data
 
+from medcare.access import register_private_chat
 from medcare.config import Settings
 from medcare.database import build_database
 from medcare.main import create_app
 from medcare.models import Base, DoseEvent, Outbox, Schedule, User
 from medcare.scheduler import DeliveryResult, claim, finish, materialize, recover_claims
+from medcare.telegram import delivery_message
 
 ORIGIN = "https://medcare.test"
 
@@ -91,6 +93,63 @@ async def make_schedule(owner, patient_name="Synthetic profile"):
     path = f"/prescriptions/{prescription['id']}/schedules"
     schedule = await request_json(owner, "POST", path, 201, json=data)
     return patient["id"], medication["id"], schedule["id"], path, data
+
+
+async def test_direct_recipient_gets_named_reminders_without_profile_access(database):
+    settings, sessions = database
+    app = create_app(settings)
+    async with (
+        app.router.lifespan_context(app),
+        client(app) as owner,
+        client(app) as recipient,
+    ):
+        await signin(owner, 9001, connected=False)
+        patient, _, schedule, _, _ = await make_schedule(owner, "Synthetic patient")
+        _, _, other_schedule, _, _ = await make_schedule(owner, "Different patient")
+        path = f"/patients/{patient}/recipients"
+        for _ in range(2):
+            await request_json(owner, "POST", path, 204, json={"telegram_id": 9002})
+        family = await request_json(owner, "GET", f"/patients/{patient}/family", 200)
+        direct = [member for member in family if member["role"] == "RECIPIENT"]
+        assert len(direct) == 1
+        assert direct[0]["telegram_connected"] is False
+        await signin(recipient, 9002, connected=False)
+        assert await request_json(recipient, "GET", "/patients", 200) == []
+        await request_json(recipient, "GET", f"/patients/{patient}/doses", 404)
+        await request_json(recipient, "POST", path, 404, json={"telegram_id": 9003})
+
+        now = datetime.now(UTC)
+        async with sessions.begin() as db:
+            await db.execute(
+                update(Schedule).where(Schedule.id == UUID(schedule)).values(next_due_at=now)
+            )
+            await materialize(db, now)
+            assert await claim(db, now) is None
+            await register_private_chat(db, 9002, 9002, "Synthetic recipient", None)
+
+        now += timedelta(days=1)
+        async with sessions.begin() as db:
+            await db.execute(
+                update(Schedule)
+                .where(Schedule.id.in_([UUID(schedule), UUID(other_schedule)]))
+                .values(next_due_at=now)
+            )
+            await materialize(db, now)
+            delivery = await claim(db, now)
+            assert delivery is not None
+            assert delivery.chat_id == 9002
+            assert delivery.reminder_only
+            text, markup = delivery_message(delivery, ORIGIN)
+            assert "Synthetic patient" in text and "Synthetic entry" in text
+            assert "Different patient" not in text
+            assert markup is None
+            assert await claim(db, now) is None
+
+        await request_json(owner, "DELETE", f"{path}/{direct[0]['user_id']}", 204)
+        now += timedelta(days=1)
+        async with sessions.begin() as db:
+            await materialize(db, now)
+            assert await claim(db, now) is None
 
 
 async def test_family_access_confirmation_and_telegram_sessions(database):
@@ -270,14 +329,11 @@ async def test_telegram_menu_daily_schedules_and_multiple_recipients(database):
         family = await chat(action(family_picker, "Тестовый профиль"), callback=True)
         for account in (5102, 5103):
             assert str(account) in (await chat("/id", account=account)).text
-            await chat(action(family, "Пригласить по Telegram ID"), callback=True)
-            invite = await chat(str(account))
-            assert not invite.protect_content
-            command = invite.text.splitlines()[-1]
-            if account == 5103:
-                command = command.replace("/join ", "/start join_")
-            assert "недоступно" in (await chat(command, account=5104)).text
-            assert "Подключён профиль" in (await chat(command, account=account)).text
+            await chat(action(family, "Добавить получателя по Telegram ID"), callback=True)
+            result = await chat(str(account))
+            assert result.protect_content
+            assert f"Получатель {account} добавлен" in result.text
+            assert "/join" not in result.text
 
         now = datetime.now(UTC)
         async with sessions.begin() as db:
@@ -305,8 +361,11 @@ async def test_telegram_menu_daily_schedules_and_multiple_recipients(database):
         relative = next(item for item in deliveries if item.chat_id == 5102)
         body, markup = delivery_message(relative, ORIGIN)
         assert body.startswith(relative.medication) and "Тестовый профиль" in body
-        confirm = markup.inline_keyboard[0][0].callback_data
-        assert "убедились" in (await chat(confirm, account=5102, callback=True)).text
+        assert markup is None
+        owner_delivery = next(item for item in deliveries if item.chat_id == 5101)
+        _, owner_markup = delivery_message(owner_delivery, ORIGIN)
+        confirm = owner_markup.inline_keyboard[0][0].callback_data
+        assert "убедились" in (await chat(confirm, callback=True)).text
 
         history_picker = await chat(history, callback=True)
         result = await chat(action(history_picker, "Тестовый профиль"), callback=True)

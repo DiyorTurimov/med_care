@@ -17,9 +17,9 @@ from medcare.health import today
 from medcare.models import DoseEvent, FamilyGrant, Patient
 from medcare.schemas import (
     AcceptInput,
-    InviteInput,
     MedicationInput,
     PatientInput,
+    ReminderRecipientInput,
     ScheduleInput,
 )
 
@@ -33,9 +33,9 @@ def button(label, action, resource=None):
     return InlineKeyboardButton(text=label, callback_data=data)
 
 
-async def reply(message, body, rows=(), *, share=False):
+async def reply(message, body, rows=()):
     markup = InlineKeyboardMarkup(inline_keyboard=list(rows)) if rows else None
-    await message.answer(body, reply_markup=markup, protect_content=not share)
+    await message.answer(body, reply_markup=markup, protect_content=True)
 
 
 def menu():
@@ -145,15 +145,24 @@ async def family_page(db, user, patient_id):
     rows = []
     lines = []
     for index, member in enumerate(members, 1):
-        name = member["display_name"] or f"Получатель {index}"
+        name = member["display_name"] or str(member.get("telegram_id") or f"Получатель {index}")
         status = "получает уведомления" if member["notify"] else "доступ к профилю"
+        if member["role"] == "RECIPIENT" and not member["telegram_connected"]:
+            status = "ожидает /start"
         lines.append(f"{index}. {name} · {status}")
-        if member["role"] != "OWNER":
+        if member["role"] == "RECIPIENT":
+            rows.append(
+                [
+                    page_button(
+                        f"Отключить напоминания №{index}", "unnotify", patient_id, member["user_id"]
+                    )
+                ]
+            )
+        elif member["role"] != "OWNER":
             rows.append(
                 [page_button(f"Отключить доступ №{index}", "revoke", patient_id, member["user_id"])]
             )
-    rows.append([button("Создать приглашение", "invite", patient_id)])
-    rows.append([button("Пригласить по Telegram ID", "invite_id", patient_id)])
+    rows.append([button("Добавить получателя по Telegram ID", "invite_id", patient_id)])
     return "\n".join(
         [f"Близкие · {patient.name}", *(lines or ["Близкие пока не подключены."])]
     ), rows
@@ -233,7 +242,6 @@ def build_care_router(sessions, open_web):
         await state.clear()
         message = callback.message
         _, action, *args = callback.data.split(":")
-        share = False
         rows = []
         try:
             async with sessions.begin() as db:
@@ -290,20 +298,14 @@ def build_care_router(sessions, open_web):
                     elif action == "invite_id":
                         await care.owned_patient(db, resource, user)
                         await state.set_data({"patient_id": str(resource)})
-                        await state.set_state("care_invite_id")
+                        await state.set_state("care_recipient_id")
                         body = (
-                            "Введите Telegram ID близкого. Он может узнать его командой /id у бота."
+                            "Введите Telegram ID человека, который согласился получать напоминания. "
+                            "Он может узнать свой ID командой /id в этом боте."
                         )
-                    elif action == "invite":
-                        invite = await care.new_invite(resource, InviteInput(notify=True), user, db)
-                        body = (
-                            "Перешлите это сообщение одному близкому. Приглашение одноразовое "
-                            "и действует 12 часов. Для каждого близкого создайте отдельное.\n\n"
-                            "Чтобы принять доступ к расписанию и получать напоминания с названиями лекарств, "
-                            "отправьте боту команду ниже. В конце можно дописать своё имя.\n\n"
-                            f"/join {invite['code']}"
-                        )
-                        share = True
+                    elif action == "unnotify" and cursor:
+                        await care.remove_reminder_recipient(resource, cursor, user, db)
+                        body, rows = await family_page(db, user, resource)
                     elif action == "revoke" and cursor:
                         await care.revoke(resource, cursor, user, db)
                         body, rows = await family_page(db, user, resource)
@@ -330,16 +332,15 @@ def build_care_router(sessions, open_web):
         except (HTTPException, ValueError):
             body, rows = "Запись недоступна.", []
         for offset in range(0, max(len(rows), 1), 90):
-            await reply(message, body, rows[offset : offset + 90], share=share)
+            await reply(message, body, rows[offset : offset + 90])
 
     @router.message(
-        StateFilter("care_profile", "care_schedule", "care_times", "care_invite_id"),
+        StateFilter("care_profile", "care_schedule", "care_times", "care_recipient_id"),
         F.text,
         ~F.text.startswith("/"),
     )
     async def save(message: Message, state: FSMContext) -> None:
         mode = await state.get_state()
-        share = False
         try:
             if mode == "care_schedule" and "|" not in message.text:
                 medication = MedicationInput(name=message.text)
@@ -357,21 +358,14 @@ def build_care_router(sessions, open_web):
                 if mode == "care_profile":
                     profile = await care.add_patient(PatientInput(name=message.text), user, db)
                     body = f"Профиль «{profile.name}» создан."
-                elif mode == "care_invite_id":
+                elif mode == "care_recipient_id":
                     patient_id = UUID((await state.get_data())["patient_id"])
-                    invite = await care.new_invite(
-                        patient_id,
-                        InviteInput(notify=True, telegram_id=int(message.text.strip())),
-                        user,
-                        db,
-                    )
+                    recipient = ReminderRecipientInput(telegram_id=message.text.strip())
+                    await care.add_reminder_recipient(patient_id, recipient, user, db)
                     body = (
-                        "Перешлите близкому приглашение. Код привязан к его Telegram ID "
-                        "и действует 12 часов. Команда подтверждает доступ и получение "
-                        "напоминаний с названиями лекарств.\n\n"
-                        f"/join {invite['code']}"
+                        f"Получатель {recipient.telegram_id} добавлен. Напоминания начнут приходить "
+                        "после того, как он запустит бота командой /start."
                     )
-                    share = True
                 else:
                     data = await state.get_data()
                     raw = (
@@ -389,11 +383,17 @@ def build_care_router(sessions, open_web):
                 "care_profile": "Введите имя длиной от 1 до 100 символов.",
                 "care_schedule": "Введите название лекарства или строку вида Лекарство | 08:00 20:00.",
                 "care_times": "Введите от 1 до 3 разных времён, например 08:00 20:00.",
-                "care_invite_id": "Введите числовой Telegram ID, который близкий получил командой /id.",
+                "care_recipient_id": "Введите числовой Telegram ID, который близкий получил командой /id.",
             }[mode]
             await reply(message, hint)
             return
         except HTTPException as exc:
+            if mode == "care_recipient_id":
+                await reply(
+                    message,
+                    "Не удалось добавить получателя. Проверьте доступ к профилю, лимит и Telegram ID.",
+                )
+                return
             body = (
                 "Время уже есть в графике или в профиле несколько лекарств с таким названием. "
                 "Проверьте «Напоминания»."
@@ -401,6 +401,6 @@ def build_care_router(sessions, open_web):
                 else "Профиль недоступен."
             )
         await state.clear()
-        await reply(message, body, () if share else menu(), share=share)
+        await reply(message, body, menu())
 
     return router

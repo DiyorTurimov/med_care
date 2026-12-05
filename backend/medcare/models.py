@@ -96,6 +96,13 @@ class FamilyGrant(Base):
     rules: Mapped[dict] = mapped_column(JSONB, server_default=text("'{}'::jsonb"))
 
 
+class ReminderRecipient(Base):
+    __tablename__ = "reminder_recipients"
+
+    patient_id: Mapped[UUID] = mapped_column(ForeignKey("patients.id"), primary_key=True)
+    user_id: Mapped[UUID] = mapped_column(ForeignKey("users.id"), primary_key=True)
+
+
 class Medication(Base):
     __tablename__ = "medications"
 

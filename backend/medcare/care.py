@@ -9,7 +9,13 @@ from sqlalchemy import Date, cast, delete, func, select, tuple_, update
 from sqlalchemy.dialects.postgresql import insert
 from sqlalchemy.orm import aliased
 
-from medcare.access import audit, confirm_dose, patient_access, patient_management
+from medcare.access import (
+    audit,
+    confirm_dose,
+    get_or_register_user,
+    patient_access,
+    patient_management,
+)
 from medcare.api import CurrentUser, Database
 from medcare.models import (
     DiaryEntry,
@@ -20,6 +26,7 @@ from medcare.models import (
     Outbox,
     Patient,
     Prescription,
+    ReminderRecipient,
     Schedule,
     User,
 )
@@ -40,6 +47,7 @@ from medcare.schemas import (
     Preferences,
     PrescriptionInput,
     PrescriptionView,
+    ReminderRecipientInput,
     ReminderView,
     ScheduleInput,
     ScheduleView,
@@ -281,6 +289,23 @@ async def family(patient_id: UUID, user: CurrentUser, db: Database) -> list[dict
         }
         for grant, member in grants
     ]
+    if can_manage:
+        members.extend(
+            {
+                "user_id": member.id,
+                "notify": patient.sharing_allowed,
+                "display_name": member.telegram_name,
+                "role": "RECIPIENT",
+                "telegram_id": member.telegram_id,
+                "telegram_connected": member.chat_id is not None,
+            }
+            for member in await db.scalars(
+                select(User)
+                .join(ReminderRecipient, ReminderRecipient.user_id == User.id)
+                .where(ReminderRecipient.patient_id == patient_id)
+                .order_by(User.telegram_id)
+            )
+        )
     owner = await db.get(User, patient.owner_id)
     members.append(
         {
@@ -293,6 +318,49 @@ async def family(patient_id: UUID, user: CurrentUser, db: Database) -> list[dict
         }
     )
     return members
+
+
+@care.post("/patients/{patient_id}/recipients", status_code=204)
+async def add_reminder_recipient(
+    patient_id: UUID, data: ReminderRecipientInput, user: CurrentUser, db: Database
+) -> None:
+    patient = required(
+        await db.scalar(
+            select(Patient)
+            .where(Patient.id == patient_id, patient_management(user.id))
+            .with_for_update()
+        )
+    )
+    if not patient.sharing_allowed:
+        raise HTTPException(403, "Patient paused sharing")
+    recipient = await get_or_register_user(db, data.telegram_id)
+    if recipient.id == patient.owner_id:
+        raise HTTPException(409, "Profile owner already receives their reminders")
+    if await db.get(ReminderRecipient, (patient_id, recipient.id)):
+        return
+    count = await db.scalar(
+        select(func.count())
+        .select_from(ReminderRecipient)
+        .where(ReminderRecipient.patient_id == patient_id)
+    )
+    if count >= 10:
+        raise HTTPException(409, "Reminder recipient limit reached")
+    db.add(ReminderRecipient(patient_id=patient_id, user_id=recipient.id))
+    audit(db, user.id, patient_id, "reminder_recipient.added")
+
+
+@care.delete("/patients/{patient_id}/recipients/{member_id}", status_code=204)
+async def remove_reminder_recipient(
+    patient_id: UUID, member_id: UUID, user: CurrentUser, db: Database
+) -> None:
+    await managed_patient(db, patient_id, user)
+    removed = await db.scalar(
+        delete(ReminderRecipient)
+        .where(ReminderRecipient.patient_id == patient_id, ReminderRecipient.user_id == member_id)
+        .returning(ReminderRecipient.user_id)
+    )
+    if removed:
+        audit(db, user.id, patient_id, "reminder_recipient.removed")
 
 
 @care.delete("/patients/{patient_id}/family/{member_id}", status_code=204)

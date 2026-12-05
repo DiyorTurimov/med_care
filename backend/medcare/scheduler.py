@@ -21,6 +21,7 @@ from medcare.models import (
     Outbox,
     Patient,
     Prescription,
+    ReminderRecipient,
     Schedule,
     Session,
     TelegramProof,
@@ -51,6 +52,7 @@ class Delivery:
     patient: str | None = None
     details: str | None = None
     local_clock: str | None = None
+    reminder_only: bool = False
 
 
 @dataclass(frozen=True)
@@ -152,6 +154,14 @@ async def materialize(db: AsyncSession, now: datetime) -> int:
             if (sharing_allowed or grant.role == "PATIENT")
             and NotificationRules.model_validate(grant.rules).allows(scheduled_at)
         )
+        if sharing_allowed:
+            connected = await db.scalars(
+                select(ReminderRecipient.user_id)
+                .join(User, User.id == ReminderRecipient.user_id)
+                .where(ReminderRecipient.patient_id == patient_id, User.chat_id.is_not(None))
+            )
+            existing = {recipient_id for recipient_id, _ in recipients}
+            recipients.extend((member, "family") for member in connected if member not in existing)
         rows = []
         for member, kind in recipients:
             rows.append(
@@ -278,6 +288,7 @@ async def claim(db: AsyncSession, now: datetime) -> Delivery | None:
     ):
         item.status = "cancelled"
         return None
+    reminder_only = False
     if recipient.id != patient.owner_id:
         grant = await db.get(FamilyGrant, (event.patient_id, recipient.id))
         if (
@@ -287,8 +298,11 @@ async def claim(db: AsyncSession, now: datetime) -> Delivery | None:
             or (not patient.sharing_allowed and grant.role != "PATIENT")
             or not NotificationRules.model_validate(grant.rules).allows(now)
         ):
-            item.status = "cancelled"
-            return None
+            direct = await db.get(ReminderRecipient, (event.patient_id, recipient.id))
+            if not patient.sharing_allowed or direct is None:
+                item.status = "cancelled"
+                return None
+            reminder_only = True
     if not NotificationRules.model_validate(recipient.notification_rules).allows(now):
         item.status = "cancelled"
         return None
@@ -324,6 +338,7 @@ async def claim(db: AsyncSession, now: datetime) -> Delivery | None:
         patient.name,
         event.notification_details,
         event.due_at.astimezone(ZoneInfo(schedule.timezone)).strftime("%H:%M"),
+        reminder_only=reminder_only,
     )
 
 

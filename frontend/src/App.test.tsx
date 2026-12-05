@@ -17,10 +17,9 @@ afterEach(() => {
 })
 
 describe('MedCare web', () => {
-  it('opens reminders and history from the overview and creates separate Telegram invitations', async () => {
+  it('opens reminders and history from the overview and adds two reminder recipients by Telegram ID', async () => {
     const posted: { path: string; body: unknown }[] = []
     const reminders: unknown[] = []
-    let inviteCount = 0
     vi.stubGlobal('fetch', vi.fn(async (path: string, init?: RequestInit) => {
       if (path === '/api/me') return json(200, preferences)
       if (path.startsWith('/api/patients?')) return json(200, [patient])
@@ -34,7 +33,7 @@ describe('MedCare web', () => {
           })))
           return json(201, reminders)
         }
-        if (path.endsWith('/invites')) return json(201, { code: String(++inviteCount).repeat(43) })
+        if (path.endsWith('/recipients')) return json(204)
       }
       if (path.includes('/reminders?')) return json(200, reminders)
       if (path.endsWith('/family')) return json(200, [
@@ -69,11 +68,11 @@ describe('MedCare web', () => {
     for (const code of ['1', '2']) {
       fireEvent.click(main.getByRole('checkbox', { name: /Я подтверждаю согласие/ }))
       fireEvent.change(main.getByLabelText('Telegram ID'), { target: { value: `510${code}` } })
-      fireEvent.click(main.getByRole('button', { name: 'Создать приглашение' }))
-      expect(await main.findByDisplayValue(code.repeat(43))).toBeTruthy()
+      fireEvent.click(main.getByRole('button', { name: 'Добавить получателя' }))
+      await main.findByDisplayValue('')
     }
     expect(posted.slice(1).map(({ body }) => body)).toEqual([
-      { notify: true, telegram_id: 5101 }, { notify: true, telegram_id: 5102 },
+      { telegram_id: 5101 }, { telegram_id: 5102 },
     ])
   })
 

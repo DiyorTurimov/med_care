@@ -77,29 +77,14 @@ describe('MedCare web', () => {
     ])
   })
 
-  it('uses a one-time browser code and navigates to authenticated care', async () => {
-    let authenticated = false
-    const fetch = vi.fn(async (url: string, init?: RequestInit) => {
-      if (url === '/api/auth/browser') {
-        expect(JSON.parse(String(init?.body)).code).toBe('x'.repeat(43))
-        expect(init?.cache).toBe('no-store')
-        authenticated = true
-        return json(204)
-      }
-      if (!authenticated) return json(401)
-      if (url === '/api/me') return json(200, preferences)
-      if (url.startsWith('/api/patients?')) return json(200, [patient])
-      if (url.endsWith('/analytics')) return json(200, { recorded: 0, confirmed: 0, unconfirmed: 0 })
-      return json(200, [])
-    })
+  it('directs unauthenticated browser visitors to the Telegram Mini App', async () => {
+    const fetch = vi.fn(async () => json(401))
     vi.stubGlobal('fetch', fetch)
     render(<App />)
-    const code = await screen.findByLabelText('Одноразовый код')
-    fireEvent.change(code, { target: { value: 'x'.repeat(43) } })
-    fireEvent.click(screen.getByRole('button', { name: 'Войти' }))
-    expect(await screen.findByRole('heading', { name: 'Обзор' })).toBeTruthy()
-    fireEvent.click(screen.getByRole('button', { name: 'Дневник' }))
-    expect(await screen.findByRole('heading', { name: 'Добавить запись' })).toBeTruthy()
+    expect(await screen.findByText(/отправьте \/start/i)).toBeTruthy()
+    expect(screen.queryByRole('textbox')).toBeNull()
+    expect(fetch.mock.calls).toHaveLength(1)
+    expect(fetch).toHaveBeenCalledWith('/api/me', expect.anything())
   })
 
   it('shows the selected script and senior mode and hides the private diary for a shared profile', async () => {

@@ -43,8 +43,8 @@ function Language({ t, locale, onChange }: { t: Translate; locale: Locale; onCha
   </label>
 }
 
-function Login({ t, locale, setLocale, onLogin, error, busy }: {
-  t: Translate; locale: Locale; setLocale: (value: Locale) => void; onLogin: (code: string) => void; error?: Label; busy: boolean
+function Login({ t, locale, setLocale, error }: {
+  t: Translate; locale: Locale; setLocale: (value: Locale) => void; error?: Label
 }) {
   return <main className="sign-in">
     <header className="sign-in-header"><Brand /><Language t={t} locale={locale} onChange={setLocale} /></header>
@@ -59,14 +59,7 @@ function Login({ t, locale, setLocale, onLogin, error, busy }: {
         <div className="icon-tile"><LockKeyhole size={24} /></div>
         <h2>{t('loginTitle')}</h2>
         <p className="muted">{t('loginHint')}</p>
-        <form onSubmit={(event) => {
-          event.preventDefault()
-          onLogin(String(new FormData(event.currentTarget).get('code')).trim())
-        }}>
-          <label>{t('loginCode')}<Input name="code" autoComplete="one-time-code" minLength={43} maxLength={43} required /></label>
-          {error && <p className="error" role="alert">{t(error)}</p>}
-          <Button type="submit" disabled={busy}>{t(busy ? 'loading' : 'login')}</Button>
-        </form>
+        {error && <p className="error" role="alert">{t(error)}</p>}
       </Card>
     </div>
     <footer className="sign-in-footer"><LockKeyhole size={16} /> MedCare Family</footer>
@@ -228,9 +221,7 @@ export function App() {
   }
 
   if (pending) return <main className="splash"><Brand /><p role="status">{t('loading')}</p></main>
-  if (!prefs) return <Login t={t} locale={locale} setLocale={setLocale} error={error} busy={busy} onLogin={(code) => {
-    void run(async () => { await api('/auth/browser', json('POST', { code })); await loadSession() })
-  }} />
+  if (!prefs) return <Login t={t} locale={locale} setLocale={setLocale} error={error} />
 
   const patient = profiles.find((item) => item.id === patientId)
   const activeTab = patient && !patient.can_manage && ['diary', 'documents'].includes(tab) ? 'overview' : tab

@@ -10,7 +10,7 @@ from sqlalchemy.dialects.postgresql import insert
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from medcare.access import audit, get_or_register_user
-from medcare.models import BrowserProof, Session, TelegramProof, User
+from medcare.models import Session, TelegramProof, User
 from medcare.security import COOKIE_NAME, SESSION_TTL, digest, opaque_token, verify_init_data
 
 auth = APIRouter(prefix="/auth", tags=["authentication"])
@@ -64,10 +64,6 @@ CurrentUser = Annotated[User, Depends(signed_in)]
 
 class TelegramLogin(BaseModel):
     init_data: Annotated[str, StringConstraints(min_length=1, max_length=8192)]
-
-
-class BrowserLogin(BaseModel):
-    code: Annotated[str, StringConstraints(strip_whitespace=True, pattern=r"^[A-Za-z0-9_-]{43}$")]
 
 
 def check_login_limit(request: Request) -> None:
@@ -134,28 +130,6 @@ async def development_login(request: Request, response: Response, db: Database) 
     check_login_limit(request)
     user = await get_or_register_user(db, 903000001)
     await start_session(db, request, response, user, None)
-
-
-@auth.post("/browser", status_code=204)
-async def browser_login(
-    data: BrowserLogin,
-    request: Request,
-    response: Response,
-    db: Database,
-    previous_token: Annotated[str | None, Cookie(alias=COOKIE_NAME)] = None,
-) -> None:
-    check_login_limit(request)
-    user_id = await db.scalar(
-        delete(BrowserProof)
-        .where(
-            BrowserProof.digest == digest(data.code), BrowserProof.expires_at > datetime.now(UTC)
-        )
-        .returning(BrowserProof.user_id)
-    )
-    user = await db.get(User, user_id) if user_id is not None else None
-    if user is None:
-        raise HTTPException(401, "Invalid or expired authorization code")
-    await start_session(db, request, response, user, previous_token)
 
 
 @auth.post("/logout", status_code=204)

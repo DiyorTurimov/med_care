@@ -12,9 +12,8 @@ from test_core import BOT_TOKEN, init_data
 from medcare.config import Settings
 from medcare.database import build_database
 from medcare.main import create_app
-from medcare.models import Base, BrowserProof, DoseEvent, Outbox, Schedule, User
+from medcare.models import Base, DoseEvent, Outbox, Schedule, User
 from medcare.scheduler import DeliveryResult, claim, finish, materialize, recover_claims
-from medcare.security import digest, opaque_token
 
 ORIGIN = "https://medcare.test"
 
@@ -94,7 +93,7 @@ async def make_schedule(owner, patient_name="Synthetic profile"):
     return patient["id"], medication["id"], schedule["id"], path, data
 
 
-async def test_family_access_confirmation_and_browser_sessions(database):
+async def test_family_access_confirmation_and_telegram_sessions(database):
     settings, sessions = database
     app = create_app(settings)
     async with (
@@ -154,19 +153,13 @@ async def test_family_access_confirmation_and_browser_sessions(database):
                 ("family", "cancelled"),
             }
             user_id = await db.scalar(select(User.id).where(User.telegram_id == 1002))
-            code = opaque_token()
-            db.add(
-                BrowserProof(
-                    digest=digest(code), user_id=user_id, expires_at=now + timedelta(minutes=5)
-                )
-            )
         await request_json(owner, "DELETE", f"/patients/{patient}/family/{user_id}", 204)
         await request_json(member, "GET", f"/patients/{patient}/doses", 404)
         await request_json(member, "POST", "/auth/logout", 204)
         await request_json(member, "GET", "/me", 401)
-        await request_json(member, "POST", "/auth/browser", 204, json={"code": code})
+        await request_json(member, "POST", "/auth/browser", 404, json={"code": "x" * 43})
+        await signin(member, 1002)
         await request_json(member, "GET", "/me", 200)
-        await request_json(stranger, "POST", "/auth/browser", 401, json={"code": code})
         summary = await request_json(owner, "GET", f"/patients/{patient}/analytics", 200)
         assert summary == {
             "recorded": 1,

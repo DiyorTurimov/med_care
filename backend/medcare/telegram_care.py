@@ -183,7 +183,7 @@ def build_care_router(sessions, open_web):
             "В «Напоминаниях» видно расписание, а в «Истории приёмов» можно проверить "
             "и подтвердить приём. Чтобы настроить график, выберите «Добавить расписание». "
             "Подключить получателей можно в разделе «Близкие».\n\n"
-            "/id — ваш Telegram ID. /signin — код входа в браузере.",
+            "/id — ваш Telegram ID.",
             [
                 [open_web(user.locale)],
                 [button("Сегодняшнее расписание", "today")],
@@ -242,7 +242,7 @@ def build_care_router(sessions, open_web):
                     body = "Введите имя профиля. Для отмены используйте /cancel."
                     await state.set_state("care_profile")
                 elif action == "help":
-                    body = "Управляйте курсами и семейным доступом в Family Health. /id показывает Telegram ID, /signin выдаёт код входа в браузере."
+                    body = "Управляйте курсами и семейным доступом в Family Health. /id показывает ваш Telegram ID."
                     rows = [[open_web(user.locale)]]
                 elif action == "my_notices":
                     body = "Настройте личный режим, график или паузу в настройках Family Health."

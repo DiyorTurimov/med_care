@@ -86,8 +86,6 @@ label { font-weight: 580; display: grid; gap: .36rem; min-width: 0; }
 .hero-copy { color: #d1efe0; max-width: 29rem; font-size: 1.1rem; line-height: 1.55; margin-top: .85rem; }
 .sign-in-form { display: flex; flex-direction: column; justify-content: center; align-items: flex-start; gap: .9rem; padding: clamp(1.35rem, 4vw, 3.1rem); }
 .sign-in-form h2 { font-size: 1.65rem; }
-.sign-in-form form { align-self: stretch; display: grid; gap: 1rem; }
-.sign-in-form .button { width: 100%; }
 .sign-in-footer, .app-footer { color: var(--muted); font-size: .875rem; display: flex; gap: .48rem; align-items: center; }
 .app-shell { min-height: 100svh; display: grid; grid-template-columns: 16rem minmax(0, 1fr); }
 .sidebar { position: sticky; top: 0; align-self: start; display: flex; flex-direction: column; height: 100svh; background: var(--forest); color: #f2faf5; padding: 1.25rem .9rem; gap: 2.5rem; overflow-y: auto; z-index: 5; }

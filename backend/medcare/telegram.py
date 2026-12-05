@@ -1,6 +1,6 @@
 import asyncio
 import logging
-from datetime import UTC, datetime, timedelta
+from datetime import UTC, datetime
 from time import monotonic
 from uuid import UUID
 
@@ -13,7 +13,6 @@ from aiogram.exceptions import (
     TelegramRetryAfter,
     TelegramServerError,
 )
-from aiogram.filters import Command
 from aiogram.methods import GetUpdates
 from aiogram.types import (
     CallbackQuery,
@@ -21,16 +20,14 @@ from aiogram.types import (
     InlineKeyboardButton,
     InlineKeyboardMarkup,
     MenuButtonWebApp,
-    Message,
     WebAppInfo,
 )
-from sqlalchemy import delete, select, text
+from sqlalchemy import select, text
 from sqlalchemy.ext.asyncio import AsyncEngine, async_sessionmaker
 
-from medcare.access import confirm_dose, patient_access, register_private_chat
-from medcare.models import BrowserProof, DoseEvent, Patient, User
+from medcare.access import confirm_dose, patient_access
+from medcare.models import DoseEvent, Patient, User
 from medcare.scheduler import VALID_FOR, Delivery, DeliveryResult, scheduler_loop, snooze
-from medcare.security import digest, opaque_token
 from medcare.telegram_care import build_care_router
 
 LOG = logging.getLogger("medcare.telegram")
@@ -47,7 +44,6 @@ STRINGS = {
         "confirmed": "Приём подтверждён.",
         "unavailable": "Запись недоступна.",
         "open": "Открыть MedCare",
-        "browser": "Одноразовый код входа в MedCare. Действует 5 минут. Никому не передавайте.",
     },
     "uz-Latn": {
         "initial": "Rejalashtirilgan eslatma bor. MedCare jadvalini tekshiring.",
@@ -59,7 +55,6 @@ STRINGS = {
         "confirmed": "Qabul tasdiqlandi.",
         "unavailable": "Yozuv mavjud emas.",
         "open": "MedCare’ni ochish",
-        "browser": "MedCare uchun bir martalik kirish kodi. 5 daqiqa amal qiladi. Ulashmang.",
     },
     "uz-Cyrl": {
         "initial": "Режалаштирилган эслатма бор. MedCare жадвалини текширинг.",
@@ -71,7 +66,6 @@ STRINGS = {
         "confirmed": "Қабул тасдиқланди.",
         "unavailable": "Ёзув мавжуд эмас.",
         "open": "MedCare’ни очиш",
-        "browser": "MedCare учун бир марталик кириш коди. 5 дақиқа амал қилади. Улашманг.",
     },
 }
 
@@ -161,33 +155,7 @@ async def edit_delivery(
 
 def build_dispatcher(sessions: async_sessionmaker, web_origin: str) -> Dispatcher:
     router = Router()
-    router.message.filter(F.chat.type == "private")
     router.callback_query.filter(F.message.chat.type == "private")
-
-    @router.message(Command("signin"))
-    async def browser_code(message: Message) -> None:
-        if message.from_user is None:
-            return
-        code = opaque_token()
-        async with sessions.begin() as db:
-            user = await register_private_chat(
-                db,
-                message.from_user.id,
-                message.chat.id,
-                message.from_user.full_name,
-                message.from_user.username,
-            )
-            # Serialize replacing the previous code when another login code is requested.
-            await db.scalar(select(User.id).where(User.id == user.id).with_for_update())
-            await db.execute(delete(BrowserProof).where(BrowserProof.user_id == user.id))
-            db.add(
-                BrowserProof(
-                    digest=digest(code),
-                    user_id=user.id,
-                    expires_at=datetime.now(UTC) + timedelta(minutes=5),
-                )
-            )
-        await message.answer(f"{strings(user.locale)['browser']}\n\n{code}", protect_content=True)
 
     @router.callback_query(F.data.regexp(r"^(take|taken|miss|missed|later):"))
     async def take(callback: CallbackQuery) -> None:

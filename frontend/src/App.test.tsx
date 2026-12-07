@@ -76,6 +76,57 @@ describe('MedCare web', () => {
     ])
   })
 
+  it('adds, edits and archives a medication with separate days for each recipient', async () => {
+    const writes: { method: string; body?: Record<string, unknown> }[] = []
+    let course: Record<string, unknown> | undefined
+    vi.stubGlobal('fetch', vi.fn(async (path: string, init?: RequestInit) => {
+      if (path === '/api/me') return json(200, preferences)
+      if (path.startsWith('/api/patients?')) return json(200, [patient])
+      if (path.endsWith('/family')) return json(200, [
+        { user_id: 'first', role: 'RECIPIENT', display_name: 'Анна' },
+        { user_id: 'second', role: 'RECIPIENT', display_name: 'Иван' },
+      ])
+      if (init?.method === 'DELETE') {
+        writes.push({ method: 'DELETE' })
+        course = { ...course, archived_at: '2026-12-07', active: false }
+        return json(204)
+      }
+      if (init?.method === 'POST' || init?.method === 'PUT') {
+        const body = JSON.parse(String(init.body))
+        writes.push({ method: init.method, body })
+        course = { ...body, id: 'course', slots: [{ id: 'slot', local_time: '08:00', timezone: 'Asia/Tashkent', days: 127 }] }
+        return json(200, course)
+      }
+      if (path.endsWith('/courses')) return json(200, course ? [course] : [])
+      if (path.endsWith('/analytics')) return json(200, { recorded: 0, confirmed: 0, unconfirmed: 0 })
+      return json(200, [])
+    }))
+    render(<App />)
+    const nav = within(await screen.findByRole('navigation', { name: 'Меню' }))
+    fireEvent.click(nav.getByRole('button', { name: 'Лекарства' }))
+    fireEvent.click(screen.getByRole('button', { name: 'Добавить лекарство' }))
+    fireEvent.change(screen.getByLabelText('Название лекарства'), { target: { value: 'Тестовое' } })
+    fireEvent.change(screen.getByLabelText('Местное время 1'), { target: { value: '08:00' } })
+    const anna = within(await screen.findByRole('group', { name: 'Анна' }))
+    fireEvent.click(anna.getByRole('button', { name: 'Не напоминать' }))
+    fireEvent.click(anna.getByRole('checkbox', { name: 'Пн' }))
+    fireEvent.click(screen.getByRole('button', { name: 'Сохранить' }))
+    expect(await screen.findByRole('heading', { name: 'Тестовое' })).toBeTruthy()
+    expect(writes[0]?.body?.recipient_days).toEqual({ first: 1, second: 127 })
+
+    fireEvent.click(screen.getByRole('button', { name: 'Редактировать лекарство' }))
+    const ivan = within(await screen.findByRole('group', { name: 'Иван' }))
+    fireEvent.click(ivan.getByRole('button', { name: 'Не напоминать' }))
+    fireEvent.click(ivan.getByRole('checkbox', { name: 'Вт' }))
+    fireEvent.click(screen.getByRole('button', { name: 'Сохранить' }))
+    await screen.findByRole('button', { name: 'Удалить лекарство' })
+    expect(writes[1]?.body?.recipient_days).toEqual({ first: 1, second: 2 })
+    fireEvent.click(screen.getByRole('button', { name: 'Удалить лекарство' }))
+    fireEvent.click(screen.getByRole('button', { name: /^Удалить$/ }))
+    expect(await screen.findByText('В профиле пока нет лекарств.')).toBeTruthy()
+    expect(writes.map(({ method }) => method)).toEqual(['POST', 'PUT', 'DELETE'])
+  })
+
   it('directs unauthenticated browser visitors to the Telegram Mini App', async () => {
     const fetch = vi.fn(async () => json(401))
     vi.stubGlobal('fetch', fetch)

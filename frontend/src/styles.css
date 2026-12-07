@@ -144,6 +144,11 @@ label { font-weight: 580; display: grid; gap: .36rem; min-width: 0; }
 .days { display: flex; gap: .6rem; align-items: center; flex-wrap: wrap; }
 .days label { width: auto; display: flex; gap: .25rem; align-items: center; }
 .days legend { margin-bottom: .3rem; }
+.medication-recipients { padding-top: .8rem; }
+.recipient-days { min-width: 0; border: 1px solid var(--line); border-radius: .85rem; padding: .65rem; }
+.recipient-days legend { padding-inline: .25rem; font-weight: 600; }
+.recipient-days .days label { min-height: 2.25rem; padding-inline: .3rem; }
+.medication-options > summary { cursor: pointer; padding-block: .6rem; font-weight: 600; }
 .empty { color: var(--muted); padding-block: .68rem; }
 .empty-state { justify-items: center; display: grid; gap: .8rem; text-align: center; padding-block: 2rem; }
 .detail-area, .schedule { display: grid; gap: .65rem; border-top: 1px solid var(--line); margin-top: .8rem; padding-top: .8rem; }

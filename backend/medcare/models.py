@@ -114,6 +114,9 @@ class Medication(Base):
     unit: Mapped[str | None] = mapped_column(String(40))
     food: Mapped[str | None] = mapped_column(String(120))
     comment: Mapped[str | None] = mapped_column(String(300))
+    recipient_days: Mapped[dict[str, int]] = mapped_column(
+        JSONB, server_default=text("'{}'::jsonb")
+    )
     active: Mapped[bool] = mapped_column(server_default=text("true"))
     archived_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True))
     photo: Mapped[bytes | None] = mapped_column(LargeBinary, deferred=True)

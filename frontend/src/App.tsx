@@ -334,7 +334,7 @@ export function App() {
           {view && activeTab === 'overview' && <Dashboard {...view} onHistory={() => setTab('doses')} onReminders={() => setTab('reminders')} onFamily={() => setTab('family')} onAdd={() => { setQuickAdd(true); setTab('medications') }} />}
           {view && activeTab === 'reminders' && <Reminders {...view} />}
           {view && activeTab === 'doses' && <DoseHistory {...view} />}
-          {view && activeTab === 'medications' && <Courses {...view} quickAdd={quickAdd} />}
+          {view && activeTab === 'medications' && <Courses key={view.patient.id} {...view} quickAdd={quickAdd} />}
           {view && activeTab === 'stock' && <Medications {...view} />}
           {view && activeTab === 'diary' && <DiaryView {...view} />}
           {view && activeTab === 'documents' && <Documents {...view} />}

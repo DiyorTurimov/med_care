@@ -16,6 +16,7 @@ from medcare.models import (
     Outbox,
     Patient,
     Prescription,
+    ReminderRecipient,
     Schedule,
 )
 from medcare.notification_rules import NotificationRules, RulePreview
@@ -178,6 +179,9 @@ def course_values(medication: Medication):
 @health.get("/patients/{patient_id}/courses")
 async def courses(patient_id: UUID, user: CurrentUser, db: Database):
     await visible_patient(db, patient_id, user)
+    can_manage = await db.scalar(
+        select(Patient.id).where(Patient.id == patient_id, patient_management(user.id))
+    )
     rows = (
         await db.execute(
             select(Medication, Medication.photo.is_not(None))
@@ -200,7 +204,12 @@ async def courses(patient_id: UUID, user: CurrentUser, db: Database):
     for medication_id, schedule in schedules:
         grouped.setdefault(medication_id, []).append(schedule)
     return [
-        {**course_values(row), "slots": grouped.get(row.id, []), "has_photo": photo}
+        {
+            **course_values(row),
+            "slots": grouped.get(row.id, []),
+            "has_photo": photo,
+            **({"recipient_days": row.recipient_days} if can_manage else {}),
+        }
         for row, photo in rows
     ]
 
@@ -222,6 +231,8 @@ async def save_course(
     patient_id: UUID | None = None,
     medication_id: UUID | None = None,
 ):
+    mask = sum(1 << day for day in set(data.days))
+    keep_schedule = False
     if medication_id is not None:
         medication = required(
             await db.scalar(
@@ -237,6 +248,16 @@ async def save_course(
         )
         old = active_schedules(medication.id)
         versions = (await db.scalars(old.with_for_update(of=Schedule))).all()
+        keep_schedule = sorted(slot.local_time for slot in versions) == sorted(data.times) and all(
+            slot.days == mask
+            and slot.timezone == data.timezone
+            and slot.starts_on == data.starts_on
+            and slot.ends_on == data.ends_on
+            and slot.repeat == (data.repeat_minutes is not None)
+            and slot.repeat_minutes == (data.repeat_minutes or 30)
+            and slot.repeat_count == data.repeat_count
+            for slot in versions
+        )
         await db.execute(
             update(DoseEvent)
             .where(
@@ -249,15 +270,32 @@ async def save_course(
             )
             .values(medication_name=medication.name)
         )
-        for slot in versions:
-            slot.active = False
+        if not keep_schedule:
+            for slot in versions:
+                slot.active = False
     else:
         patient = await managed_patient(db, patient_id, user)
         medication = Medication(patient_id=patient.id, name=data.name)
         db.add(medication)
     for key in ("name", "dosage", "unit", "food", "comment", "active"):
         setattr(medication, key, getattr(data, key))
+    if data.recipient_days is not None:
+        recipients = set(
+            await db.scalars(
+                select(ReminderRecipient.user_id).where(
+                    ReminderRecipient.patient_id == medication.patient_id
+                )
+            )
+        )
+        if data.recipient_days.keys() - recipients:
+            raise HTTPException(422, "Recipient belongs to a different profile")
+        medication.recipient_days = {
+            str(member): days for member, days in data.recipient_days.items()
+        }
     await db.flush()
+    audit(db, user.id, medication.id, "medication.course_saved")
+    if keep_schedule:
+        return course_values(medication)
     prescription = Prescription(
         medication_id=medication.id, directions=data.food or "Family Health"
     )
@@ -271,7 +309,6 @@ async def save_course(
             datetime.combine(data.starts_on, time.min, ZoneInfo(data.timezone))
             - timedelta(microseconds=1),
         )
-    mask = sum(1 << day for day in set(data.days))
     for clock in sorted(data.times):
         db.add(
             Schedule(
@@ -287,7 +324,6 @@ async def save_course(
                 next_due_at=next_occurrence(earliest, clock, data.timezone, mask),
             )
         )
-    audit(db, user.id, medication.id, "medication.course_saved")
     return course_values(medication)
 
 

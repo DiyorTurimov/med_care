@@ -203,6 +203,9 @@ class CourseInput(DailyScheduleInput):
     )
     repeat_minutes: Annotated[int, Field(ge=5, le=110)] | None = None
     repeat_count: Annotated[int, Field(ge=1, le=3)] = 1
+    recipient_days: (
+        Annotated[dict[UUID, Annotated[int, Field(ge=0, le=127)]], Field(max_length=10)] | None
+    ) = None
 
     @model_validator(mode="after")
     def valid_dates(self):

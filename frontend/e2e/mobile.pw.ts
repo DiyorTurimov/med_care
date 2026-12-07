@@ -12,6 +12,10 @@ for (const [width, height] of [[360, 800], [390, 844], [430, 932]]) {
           { id: 'fixture', medication_name: 'Синтетическая запись', due_at: '2026-12-01T09:00:00Z', status: 'SCHEDULED' },
         ] } })
         if (path.endsWith('/analytics')) return route.fulfill({ json: { recorded: 0, confirmed: 0, unconfirmed: 0 } })
+        if (path.endsWith('/family')) return route.fulfill({ json: [
+          { user_id: 'anna', role: 'RECIPIENT', display_name: 'Анна', telegram_connected: true, notify: true },
+          { user_id: 'ivan', role: 'RECIPIENT', display_name: 'Иван', telegram_connected: true, notify: true },
+        ] })
         return route.fulfill({ json: [] })
       })
       await page.goto('/')
@@ -25,6 +29,10 @@ for (const [width, height] of [[360, 800], [390, 844], [430, 932]]) {
       await page.getByRole('button', { name: 'Добавить лекарство' }).click()
       await page.getByLabel('Приёмов в день').selectOption('4')
       await expect(page.getByLabel('Местное время 4')).toBeVisible()
+      const recipient = page.getByRole('group', { name: 'Анна' })
+      await recipient.getByRole('button', { name: 'Не напоминать' }).click()
+      await recipient.getByRole('checkbox', { name: 'Пн' }).check()
+      await expect(recipient.getByRole('checkbox', { name: 'Вт' })).not.toBeChecked()
       expect(await fits()).toBe(true)
       await nav.getByRole('button', { name: 'Семейный доступ' }).click()
       await expect(page.getByLabel('Telegram ID')).toBeVisible()

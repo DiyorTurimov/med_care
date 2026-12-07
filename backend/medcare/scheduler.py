@@ -38,6 +38,10 @@ MAX_ATTEMPTS = 5
 REPEAT_KINDS = ("repeat", "repeat2", "repeat3")
 
 
+def recipient_allows_day(medication: Medication, recipient_id: UUID, weekday: int) -> bool:
+    return bool(medication.recipient_days.get(str(recipient_id), 127) & (1 << weekday))
+
+
 @dataclass(frozen=True)
 class Delivery:
     id: UUID
@@ -148,20 +152,30 @@ async def materialize(db: AsyncSession, now: datetime) -> int:
                 User.chat_id.is_not(None),
             )
         )
+        connected = set(
+            await db.scalars(
+                select(ReminderRecipient.user_id)
+                .join(User, User.id == ReminderRecipient.user_id)
+                .where(ReminderRecipient.patient_id == patient_id, User.chat_id.is_not(None))
+            )
+        )
         recipients.extend(
             (grant.user_id, "family")
             for grant in family
             if (sharing_allowed or grant.role == "PATIENT")
             and NotificationRules.model_validate(grant.rules).allows(scheduled_at)
+            and (
+                grant.user_id not in connected
+                or recipient_allows_day(medication, grant.user_id, day.weekday())
+            )
         )
         if sharing_allowed:
-            connected = await db.scalars(
-                select(ReminderRecipient.user_id)
-                .join(User, User.id == ReminderRecipient.user_id)
-                .where(ReminderRecipient.patient_id == patient_id, User.chat_id.is_not(None))
-            )
             existing = {recipient_id for recipient_id, _ in recipients}
-            recipients.extend((member, "family") for member in connected if member not in existing)
+            recipients.extend(
+                (member, "family")
+                for member in connected - existing
+                if recipient_allows_day(medication, member, day.weekday())
+            )
         rows = []
         for member, kind in recipients:
             rows.append(
@@ -290,6 +304,15 @@ async def claim(db: AsyncSession, now: datetime) -> Delivery | None:
         return None
     reminder_only = False
     if recipient.id != patient.owner_id:
+        direct = await db.get(ReminderRecipient, (event.patient_id, recipient.id))
+        if direct is not None and not all(
+            recipient_allows_day(
+                medication, recipient.id, instant.astimezone(ZoneInfo(schedule.timezone)).weekday()
+            )
+            for instant in (event.due_at, now)
+        ):
+            item.status = "cancelled"
+            return None
         grant = await db.get(FamilyGrant, (event.patient_id, recipient.id))
         if (
             grant is None
@@ -298,7 +321,6 @@ async def claim(db: AsyncSession, now: datetime) -> Delivery | None:
             or (not patient.sharing_allowed and grant.role != "PATIENT")
             or not NotificationRules.model_validate(grant.rules).allows(now)
         ):
-            direct = await db.get(ReminderRecipient, (event.patient_id, recipient.id))
             if not patient.sharing_allowed or direct is None:
                 item.status = "cancelled"
                 return None

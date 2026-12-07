@@ -152,6 +152,73 @@ async def test_direct_recipient_gets_named_reminders_without_profile_access(data
             assert await claim(db, now) is None
 
 
+async def test_course_weekdays_are_independent_for_each_telegram_recipient(database):
+    settings, sessions = database
+    app = create_app(settings)
+    async with app.router.lifespan_context(app), client(app) as owner:
+        await signin(owner, 9011, connected=False)
+        patient = await request_json(owner, "POST", "/patients", 201, json={"name": "Synthetic"})
+        path = f"/patients/{patient['id']}"
+        for account in (9012, 9013):
+            await request_json(
+                owner, "POST", f"{path}/recipients", 204, json={"telegram_id": account}
+            )
+        async with sessions.begin() as db:
+            for account in (9012, 9013):
+                await register_private_chat(db, account, account, "Synthetic recipient", None)
+        family = await request_json(owner, "GET", f"{path}/family", 200)
+        recipients = {
+            member["telegram_id"]: member["user_id"]
+            for member in family
+            if member["role"] == "RECIPIENT"
+        }
+        payload = {
+            "name": "Synthetic medication",
+            "times": ["08:00"],
+            "timezone": "Asia/Tashkent",
+            "recipient_days": {recipients[9012]: 1, recipients[9013]: 2},
+        }
+        course = await request_json(owner, "POST", f"{path}/courses", 201, json=payload)
+        course_path = f"/medications/{course['id']}/course"
+        courses = await request_json(owner, "GET", f"{path}/courses", 200)
+        schedule_id = UUID(courses[0]["slots"][0]["id"])
+        assert courses[0]["recipient_days"] == payload["recipient_days"]
+        await request_json(
+            owner, "PUT", course_path, 422, json={**payload, "recipient_days": {str(uuid4()): 127}}
+        )
+        monday = datetime(2030, 1, 7, 3, tzinfo=UTC)
+        for day, account in ((monday, 9012), (monday + timedelta(days=1), 9013)):
+            async with sessions.begin() as db:
+                await db.execute(
+                    update(Schedule).where(Schedule.id == schedule_id).values(next_due_at=day)
+                )
+                await materialize(db, day)
+                delivery = await claim(db, day)
+                assert (
+                    delivery
+                    and delivery.chat_id == account
+                    and delivery.medication == payload["name"]
+                )
+                assert await claim(db, day) is None
+        await request_json(
+            owner,
+            "PUT",
+            course_path,
+            200,
+            json={**payload, "recipient_days": {key: 0 for key in recipients.values()}},
+        )
+        updated = await request_json(owner, "GET", f"{path}/courses", 200)
+        assert updated[0]["slots"][0]["id"] == str(schedule_id)
+        async with sessions.begin() as db:
+            await materialize(db, monday + timedelta(days=2))
+            assert await claim(db, monday + timedelta(days=2)) is None
+        await request_json(owner, "DELETE", course_path, 204)
+        archived = await request_json(owner, "GET", f"{path}/courses", 200)
+        assert archived[0]["archived_at"] and not archived[0]["active"]
+        async with sessions.begin() as db:
+            assert await db.scalar(select(func.count()).select_from(DoseEvent)) == 3
+
+
 async def test_family_access_confirmation_and_telegram_sessions(database):
     settings, sessions = database
     app = create_app(settings)
